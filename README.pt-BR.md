@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>O jogo de PlayStation 2 de 2008, rodando nativo no PC.</b><br>
-  Feito por <b>StormeRedd</b>, um fã da série Speed Racer, para outros fãs.
+  Feito por <b>StormeRedd</b>, um fã que gosta da série Speed Racer.
 </p>
 
 <p align="center">
@@ -15,9 +15,9 @@
 
 ## ❤️ Feito por fã
 
-Este port é uma homenagem à série **Speed Racer**, para ver o jogo correndo nos PCs de hoje.
+Este port foi feito por um fã que gosta da série **Speed Racer**, só para ver o jogo correndo nos PCs de hoje e dividir isso com outros fãs.
 
-- **É de graça e não gera dinheiro.** Nada aqui é vendido.
+- **É um projeto sem fins lucrativos.** É de graça, não gera dinheiro e nada aqui é vendido.
 - **Não é oficial.** Não tem ligação com a Speed Racer Enterprises, a Warner Bros. ou a Sidhe Interactive, as empresas por trás da série e do jogo.
 - **Não há nada do jogo original aqui**: nem ISO, nem código do jogo, nem texturas, nem músicas. Você precisa ter o seu próprio jogo (versão americana, SLUS-21812).
 
