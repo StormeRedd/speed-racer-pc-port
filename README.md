@@ -19,13 +19,13 @@ This port was made by a fan who loves the **Speed Racer** series, just to see th
 
 - **It is a non-profit project.** It is free, it makes no money and nothing here is sold.
 - **It is not official.** It has no connection to Speed Racer Enterprises, Warner Bros. or Sidhe Interactive, the companies behind the series and the game.
-- **No game data is included**, neither here nor in the download: no disc image, no pictures, no music. You need your own copy (American version, SLUS-21812).
+- **No game data is included**, neither here nor in the download: no disc image, none of the game's own files. You need your own copy (American version, SLUS-21812).
 
 ## ⬇️ Download
 
 **[Download the zip](https://github.com/StormeRedd/speed-racer-pc-port/releases/latest)**, unpack it, open `Speed Racer.exe` and choose the image of your own disc. There is no emulator to install.
 
-The program is the game's own code converted for PC; everything else comes from your disc. Because the public download carries no pictures from the game, it is smaller than what the trailer and the pictures below show:
+The program is the game's own code converted for PC; everything else comes from your disc. Because the public download carries none of the game's files, it is smaller than what the trailer and the pictures below show:
 
 | In the download | Not in the download yet |
 |---|---|
