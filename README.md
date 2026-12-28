@@ -91,7 +91,7 @@ There is no one-click build, and what is left out above has to be made from your
 
 ## Credits
 
-Port by **StormeRedd**, built on the work of others:
+Port by **KAIMODS**, built on the work of others:
 
 - [PS2Recomp](https://github.com/ran-j/PS2Recomp) (GPL v3)
 - [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) (LGPL v3) and Granite (MIT)
