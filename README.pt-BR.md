@@ -9,7 +9,7 @@
   120 FPS &nbsp;•&nbsp; Clima dinâmico &nbsp;•&nbsp; Menus novos &nbsp;•&nbsp; Pinte seu carro &nbsp;•&nbsp; Online para 8 jogadores
 </p>
 
-<p align="center"><a href="README.md">Read in English</a></p>
+<p align="center"><b><a href="https://github.com/StormeRedd/speed-racer-pc-port/releases/latest">⬇️ Baixar para Windows</a></b> &nbsp;•&nbsp; <a href="README.md">Read in English</a></p>
 
 ![Correndo em alta velocidade](docs/barrier.jpg)
 
@@ -19,9 +19,20 @@ Este port foi feito por um fã que gosta da série **Speed Racer**, só para ver
 
 - **É um projeto sem fins lucrativos.** É de graça, não gera dinheiro e nada aqui é vendido.
 - **Não é oficial.** Não tem ligação com a Speed Racer Enterprises, a Warner Bros. ou a Sidhe Interactive, as empresas por trás da série e do jogo.
-- **Não há nada do jogo original aqui**: nem ISO, nem código do jogo, nem texturas, nem músicas. Você precisa ter o seu próprio jogo (versão americana, SLUS-21812).
+- **Nenhum dado do jogo vai junto**, nem aqui nem no download: nem ISO, nem imagens, nem músicas. Você precisa ter o seu próprio jogo (versão americana, SLUS-21812).
 
-O jogo roda como um programa do Windows. Não precisa instalar emulador, só escolher a ISO do seu próprio disco.
+## ⬇️ Baixar
+
+**[Baixe o zip](https://github.com/StormeRedd/speed-racer-pc-port/releases/latest)**, extraia, abra o `Speed Racer.exe` e escolha a imagem do seu próprio disco. Não precisa instalar emulador.
+
+O programa é o código do próprio jogo convertido para PC; todo o resto vem do seu disco. Como o download público não leva imagens do jogo, ele tem menos coisas do que o trailer e as fotos abaixo mostram:
+
+| Tem no download | Ainda não tem no download |
+|---|---|
+| 60 ou 120 FPS, resolução alta, ultrawide | Menus novos (usa os originais) |
+| Chuva, neve, noite e neblina | Online |
+| Física melhorada e sons novos | Pintura dos carros |
+| Um jogador e tela dividida | Texturas em HD |
 
 ## ✨ O que tem
 
