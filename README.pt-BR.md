@@ -100,7 +100,7 @@ Não existe um botão que faça tudo, e o que ficou de fora precisa ser feito a 
 
 ## Créditos
 
-Port feito por **KAIMODS**, em cima do trabalho de:
+Criado por **KAIMODS**, em cima do trabalho de:
 
 - [PS2Recomp](https://github.com/ran-j/PS2Recomp) (GPL v3)
 - [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) (LGPL v3) e Granite (MIT)
