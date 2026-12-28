@@ -1,0 +1,26 @@
+#ifndef SR_MODS_H
+#define SR_MODS_H
+// The modern look and the other changes to the game's own files. The ISO is never touched: what the game
+// reads as PS2.ZIP is the original up to its index, then the changed files, then an index that names them.
+#include <cstdint>
+#include <string>
+#include <vector>
+namespace srmods
+{
+    struct Tail
+    {
+        uint64_t from = 0u, size = 0u;  // the original is used below "from"; "size" is the new size of the file
+        std::vector<uint8_t> bytes;
+    };
+    const Tail *tailFor(const std::string &part); // name given by srdisc; null: the file is as it was
+    // Reads by place on the disc: true when that place belongs to the changed package. The game finds the
+    // package through its own table, DISK.MAP, which is corrected too; the sectors after it are free.
+    uint64_t packageStart(); // where DATA/PS2.ZIP begins on the disc, 0 when there is none
+    // Which track the game has loaded last (1 Thunderhead, 2 Onuris, 3 Fuji, 4 Aurora, 5 Grand Prix, 6 Skorost; 0 none yet), told by what it reads.
+    void seen(uint64_t discOffset, size_t bytes);
+    int track();
+    // The cars' own numbers, read by the game at the start of each race: the improved or the original ones from now on.
+    void physics(bool better);
+    bool read(uint64_t discOffset, uint8_t *out, size_t bytes);
+}
+#endif

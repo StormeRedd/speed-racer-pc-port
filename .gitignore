@@ -1,0 +1,15 @@
+# Nothing of the original game goes in here
+*.iso
+*.bin
+*.elf
+SLUS_*
+*.dds
+*.vu
+runner/
+output/
+ps2_vu1_native_code.cpp
+ps2_recompiled_functions*.h
+*.exe
+*.dll
+build/
+servidor.txt

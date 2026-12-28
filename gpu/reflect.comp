@@ -1,0 +1,54 @@
+#version 450
+// The picture the cars reflect, made again for each frame from the frame before it. The game places it on the
+// paint by the direction of the reflection: across, from ahead (0) to behind (1); down, from above to below.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D scene;
+layout(rgba8, set = 0, binding = 1) writeonly uniform image2D result;
+layout(push_constant) uniform Values { float size; float colour; float scenery; float lights; } v;
+
+// The middle of the frame, away from the instruments and from the player's own car.
+vec3 look(float up, float side)
+{
+    float y = up > 0.0 ? mix(0.42, 0.07, pow(up, 0.8)) : mix(0.42, 0.60, min(-up * 1.5, 1.0));
+    float x = side * 0.25;
+    vec3 sum = vec3(0.0);
+    float weight = 0.0;
+    float spread = 0.0035 + 0.006 * abs(up);
+    for (int j = -2; j <= 2; ++j)
+        for (int i = -2; i <= 2; ++i)
+        {
+            float w = exp(-0.35 * float(i * i + j * j));
+            vec2 o = vec2(i, j) * spread * vec2(0.7, 1.0);
+            sum += w * (textureLod(scene, vec2(0.52 + x, y) + o, 0.0).rgb + textureLod(scene, vec2(0.52 - x, y) + o, 0.0).rgb);
+            weight += 2.0 * w;
+        }
+    return sum / weight;
+}
+
+float box(vec2 p, vec2 centre, vec2 half_size, float soft)
+{
+    vec2 d = abs(p - centre) - half_size;
+    return 1.0 - smoothstep(-soft, soft, max(d.x, d.y));
+}
+
+void main()
+{
+    vec2 p = (vec2(gl_GlobalInvocationID.xy) + 0.5) / v.size;
+    float back = 2.0 * p.x - 1.0, up = 1.0 - 2.0 * p.y;
+    float len = length(vec2(back, up));
+    if (len > 1.0) { back /= len; up /= len; }
+    float side = sqrt(max(0.0, 1.0 - back * back - up * up));
+    // Paint reflects little face on and much at a low angle; the eye is behind the car and a little above.
+    float facing = sqrt(clamp(0.5 * (1.0 + 0.97 * back + 0.25 * up), 0.0, 1.0));
+    float fresnel = mix(0.34, 1.0, pow(1.0 - facing, 2.0));
+    vec3 c = look(up, side / max(0.35, length(vec2(side, back))));
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    c = max(vec3(0.0), mix(vec3(l), c, v.colour)) * (0.20 + 1.15 * smoothstep(0.05, 0.75, l)); // the bright parts are what one sees in paint
+    c *= back > 0.0 ? mix(1.0, 0.7, back) : 1.0;
+    vec3 o = c * fresnel * v.scenery;
+    // Lamps above, as in the game's own picture, with clean edges.
+    float lamps = box(p, vec2(0.075, 0.185), vec2(0.045, 0.040), 0.010) * 0.7 + box(p, vec2(0.31, 0.185), vec2(0.045, 0.042), 0.010) * 0.8 + box(p, vec2(0.78, 0.185), vec2(0.115, 0.046), 0.012);
+    float line = exp(-pow((p.y - 0.645) / 0.010, 2.0)) * 0.35;
+    o += vec3(1.0, 0.985, 0.96) * (lamps + line) * v.lights;
+    imageStore(result, ivec2(gl_GlobalInvocationID.xy), vec4(clamp(o, 0.0, 1.0), 128.0 / 255.0));
+}

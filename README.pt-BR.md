@@ -1,0 +1,100 @@
+# Speed Racer - Port para PC
+
+**Port nativo para PC, feito por StormeRedd, de *Speed Racer: The Videogame* (PlayStation 2, 2008).** O jogo roda como um programa do Windows: não precisa instalar emulador, só ter a ISO do seu próprio disco.
+
+[Read in English](README.md)
+
+![Correndo em alta velocidade](docs/barrier.jpg)
+
+> **Projeto de fã, não oficial.** Sem ligação com a Speed Racer Enterprises, a Warner Bros. ou a Sidhe Interactive.
+> **Não há nada do jogo original aqui**: nem ISO, nem código do jogo, nem texturas, nem músicas. Você precisa ter o seu próprio jogo (versão americana, SLUS-21812).
+
+## O que tem
+
+### Imagem
+- Até **120 FPS** (60 ou 120), também em monitor ultrawide
+- Resolução interna alta, desenhada pela placa de vídeo (Vulkan 1.3)
+- Aceita **pacotes de texturas em HD**, que você liga e desliga quando quiser
+- Fogo do turbo novo, efeitos na barreira da velocidade, reflexos e luzes
+- Tela cheia, janela sem borda ou janela comum
+
+| Texturas em HD | Combate |
+|---|---|
+| ![Texturas em HD](docs/hd-textures.jpg) | ![Combate](docs/car-fu.jpg) |
+
+### Clima
+- **Chuva, tempestade, neve, neblina, noite, nublado e sol**, escolhidos por você ou sorteados em cada corrida
+- Pista molhada, respingos, e gotas ou flocos na câmera
+- Pode mudar no meio da corrida
+
+### Corrida
+- **Física melhorada**, opcional: freio mais forte, menos aderência na chuva e batidas com mais peso
+- A física original continua lá, sem mudança
+- Sons novos de batida e de chuva, com uma barra de volume para cada tipo de som
+
+### Menus
+- **Todos os menus e o painel da corrida refeitos**, e o visual original continua a uma opção de distância
+- **7 idiomas**: português, inglês, francês, holandês, alemão, italiano e espanhol
+- Controles de Xbox e PlayStation e teclado, reconhecidos na hora, com o desenho certo de cada botão
+- Ajustes durante o jogo (F1)
+- Launcher que mede o seu PC e escolhe os ajustes para ele
+
+| Chuva | Menus |
+|---|---|
+| ![Chuva](docs/rain.jpg) | ![Menus](docs/menus.jpg) |
+
+### Seu carro
+- Pinte **qualquer um dos 25 carros**: cor, faixas, acabamento, número e desenhos, dos dois lados
+- Guarde três favoritos e use no online ou jogando sozinho
+
+### Online
+- **Até 8 jogadores**, cada um no seu PC; os lugares vazios ficam com bots
+- **Corrida rápida, Sobrevivência** (o último carro inteiro vence) e **Campeonato** (quatro corridas, os pontos somam)
+- Lista de salas, salas com senha, amigos, convites, mensagens e rank mundial
+- Conversa por texto e **por voz**, com opção de mutar; o dono da sala pode tirar alguém
+- O clima e a pintura dos carros são iguais para todos
+
+| Personalizar carro | Online |
+|---|---|
+| ![Personalizar](docs/customize.jpg) | ![Menu online](docs/online.jpg) |
+
+![Corrida online](docs/online-race.jpg)
+
+*Nomes, pontos e número de jogadores nas imagens são exemplos.*
+
+## Como está
+
+- Testado no Windows 11 com uma RTX 5070. Outras placas foram pouco testadas, e uma placa AMD (RX 6600) teve uma queda ao abrir que ainda está sendo investigada.
+- É um projeto feito por diversão: pode ter erros.
+
+## O que tem em cada pasta
+
+| Pasta | O que é |
+|---|---|
+| `game/` | O código do port: online, clima, física, menus, pintura, som, controles e ajustes |
+| `launcher/` | O launcher (C#, WPF) |
+| `gpu/` | A ligação com o paraLLEl-GS, texturas em HD, reflexos e pintura dos carros |
+| `patches/` | As mudanças feitas no PS2Recomp e no paraLLEl-GS |
+| `config/` | A configuração do recompilador para o SLUS-21812 |
+| `tools/` | Scripts que traduzem os programas da unidade vetorial a partir do seu disco |
+
+Ficou de fora, de propósito, tudo que é feito a partir do próprio jogo (código traduzido, texturas em HD, imagens dos menus, vozes e músicas) e o servidor do online.
+
+## Como compilar
+
+Não existe um botão que faça tudo, e o que ficou de fora precisa ser feito a partir do seu disco. O passo a passo, para quem já mexe com C++, está no [README em inglês](README.md#building).
+
+## Créditos
+
+Port feito por **StormeRedd**, em cima do trabalho de:
+
+- [PS2Recomp](https://github.com/ran-j/PS2Recomp) (GPL v3)
+- [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) (LGPL v3) e Granite (MIT)
+- raylib, GLFW e SDL (zlib), FFmpeg (LGPL), stb_image (domínio público / MIT)
+- AMD FidelityFX FSR 1 (MIT), FXAA de Timothy Lottes (NVIDIA)
+
+Speed Racer é marca da Speed Racer Enterprises. O jogo foi feito pela Sidhe Interactive e publicado pela Warner Bros. em 2008. As imagens acima servem só para mostrar o projeto.
+
+## Licença
+
+O código está sob a [GPL v3](LICENSE). Os arquivos de `gpu/` e o `patches/parallel-gs.patch` seguem a LGPL v3 do paraLLEl-GS.

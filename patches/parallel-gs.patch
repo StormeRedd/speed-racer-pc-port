@@ -1,0 +1,2369 @@
+diff --git a/gs/gs_interface.cpp b/gs/gs_interface.cpp
+index ea00016..f309a75 100644
+--- a/gs/gs_interface.cpp
++++ b/gs/gs_interface.cpp
+@@ -1,10 +1,17 @@
++#include <cstring>
++#include <cstdlib>
++#include <cstdio>
+ // SPDX-FileCopyrightText: 2024 Arntzen Software AS
+ // SPDX-FileContributor: Hans-Kristian Arntzen
+ // SPDX-FileContributor: Runar Heyer
+ // SPDX-License-Identifier: LGPL-3.0+
+ 
++#include <chrono>
++#include <cmath>
++#include <unordered_map>
+ #include "page_tracker.hpp"
+ #include "gs_interface.hpp"
++#include "texture_replacer.hpp"
+ #include "gs_util.hpp"
+ #include "shaders/swizzle_utils.h"
+ #include "muglm/muglm_impl.hpp"
+@@ -48,6 +55,12 @@ bool GSInterface::init(Vulkan::Device *device, const GSOptions &options)
+ 	sync_vram_host_pages.resize(num_pages_u32);
+ 	block_buffer.reserve(num_pages_u32);
+ 
++	{
++		// Speed Racer port: what the chosen quality needs is prepared first.
++		const uint32_t most = uint32_t(options.super_sampling);
++		renderer.sr_sampling_log2 = most >= uint32_t(SuperSampling::X16) ? 0x22u : most >= uint32_t(SuperSampling::X8) ? 0x21u :
++		                            most >= uint32_t(SuperSampling::X4) ? 0x11u : most >= uint32_t(SuperSampling::X2) ? 0x10u : 0u;
++	}
+ 	if (!renderer.init(device, options))
+ 		return false;
+ 
+@@ -66,6 +79,7 @@ void GSInterface::set_super_sampling_rate(SuperSampling super_sampling,
+                                           bool ordered_grid, bool super_sampled_textures_)
+ {
+ 	super_sampled_textures = super_sampled_textures_;
++	smooth_flat_pictures = super_sampled_textures_;
+ 	super_sampling = SuperSampling(std::min<uint32_t>(
+ 			uint32_t(super_sampling), uint32_t(renderer.get_max_supported_super_sampling())));
+ 
+@@ -743,6 +757,8 @@ void GSInterface::handle_clut_upload(uint32_t ctx_index)
+ 	}
+ 
+ 	render_pass.clut_instance = renderer.update_palette_cache(palette_desc);
++	if (replacer)
++		replacer->palette(render_pass.clut_instance, palette_desc);
+ 	bool replacing_clut = render_pass.latest_clut_instance == render_pass.clut_instance;
+ 	render_pass.latest_clut_instance = render_pass.clut_instance;
+ 	mark_texture_state_dirty();
+@@ -855,6 +871,109 @@ void GSInterface::shift_vertex_queue()
+ 	}
+ }
+ 
++static bool prim_log_on = false;
++
++void GSInterface::apply_weather()
++{
++	const uint32_t shapes = weather_shapes;
++	weather_shapes = 0;
++	if (shapes < 1500) // no track: the page with the tips has only a pattern that turns
++	{
++		static const bool tell_weather = std::getenv("SR_TELLWEATHER") != nullptr;
++		static int left = 60, every = 0;
++		if (tell_weather && left > 0 && ++every % 40 == 0) left--, std::fprintf(stderr, "[weather] refused after %u shapes: frame %x zmsk %x test %x tex %x n %u z %u\n", shapes, uint32_t(registers.ctx[registers.prim.desc.CTXT].frame.desc.FBP), uint32_t(registers.ctx[registers.prim.desc.CTXT].zbuf.desc.ZMSK), uint32_t(registers.ctx[registers.prim.desc.CTXT].test.bits), uint32_t(registers.ctx[registers.prim.desc.CTXT].tex0.desc.TBP0), uint32_t(vertex_queue.count), vertex_queue.count ? uint32_t(vertex_queue.pos[0].z) : 0u);
++		weather_waits = false;
++		weather_zbuf = 0;
++		return;
++	}
++	weather_waits = false;
++	Reg64<FRAMEBits> frame;
++	Reg64<ZBUFBits> zbuf;
++	frame.bits = weather_frame;
++	zbuf.bits = weather_zbuf;
++	weather_zbuf = 0;
++	flush_pending_transfer(true);
++	tracker.flush_render_pass(FlushReason::FBPointer);
++	weather.place[0] = uint32_t(frame.desc.FBP);
++	weather.place[1] = uint32_t(frame.desc.FBW);
++	weather.place[2] = uint32_t(frame.desc.PSM);
++	weather.place[3] = uint32_t(zbuf.desc.ZBP);
++	weather.place2[0] = uint32_t(zbuf.desc.PSM) | 0x30u;
++	weather.place2[1] = 1u << (sampling_rate_x_log2 + sampling_rate_y_log2);
++	static bool told = false;
++	if (!told)
++	{
++		told = true;
++		std::fprintf(stderr, "[weather] colour at %x format %x, depth at %x format %x, %u samples\n", weather.place[0], weather.place[2], weather.place[3], weather.place2[0], weather.place2[1]);
++	}
++	if (weather.place[2] != PSMCT32 && weather.place[2] != PSMCT24)
++		return;
++	if (weather.place2[0] != PSMZ32 && weather.place2[0] != PSMZ24)
++		return;
++	const auto rect = compute_page_rect(weather.place[0] * PGS_BLOCKS_PER_PAGE, 0, 0, 640, 480, weather.place[1], weather.place[2]);
++	tracker.mark_fb_write(rect);
++	renderer.draw_weather(weather);
++	state_tracker.dirty_flags = STATE_DIRTY_ALL_BITS;
++}
++
++void GSInterface::place_panel(VertexPosition *pos, uint32_t count, bool textured, const TEX0Bits &tex0)
++{
++	constexpr int px = 1 << PGS_SUBPIXEL_BITS, width = 640 * px, height = 480 * px, away = 1500 * px;
++	int lo = pos[0].pos.x, hi = lo, top = pos[0].pos.y, bottom = top;
++	for (uint32_t i = 1; i < count; i++)
++	{
++		lo = std::min(lo, pos[i].pos.x);
++		hi = std::max(hi, pos[i].pos.x);
++		top = std::min(top, pos[i].pos.y);
++		bottom = std::max(bottom, pos[i].pos.y);
++	}
++	const auto scaled = [this](int v, int middle) { return middle + int(std::lround(float(v - middle) * panel_squeeze)); };
++	const int middle = (lo + hi) / 2;
++	if (middle < -away * 11 / 15 || middle > width + away * 11 / 15)
++	{
++		// The gauges of the race are put this far out of the screen on purpose (srmods): they belong to its edges.
++		const bool left = middle < 0;
++		panel_clip = 2;
++		for (uint32_t i = 0; i < count; i++)
++			pos[i].pos.x = left ? scaled(pos[i].pos.x + away, 0) : scaled(pos[i].pos.x - away, width);
++		return;
++	}
++	const bool full = bottom - top >= height - 10 * px, drawn = full && textured && uint32_t(tex0.TW) == 5 && uint32_t(tex0.TH) == 5;
++	if (drawn)
++	{
++		// A background of the modern menus, worked out by the shader: it goes on to the edges of the screen as it is.
++		panel_backdrop = true;
++		const float half = 0.5f * float(width) / panel_squeeze, was = float(std::max(hi - lo, 1));
++		const float from = lo <= px ? 0.5f * float(width) - half : float(lo), to = hi >= width - px ? 0.5f * float(width) + half : float(hi);
++		panel_from = (from - float(lo)) / was;
++		panel_part = (to - from) / was;
++		for (uint32_t i = 0; i < count; i++)
++			pos[i].pos.x = std::lround(float(width / 2) + ((pos[i].pos.x == lo ? from : to) - float(width / 2)) * panel_squeeze);
++		return;
++	}
++	if (panel_squeeze >= 0.999f)
++		return;
++	// The pictures of a whole screen come in tiles.
++	const bool tile = textured && lo >= 0 && top >= 0 && lo % (256 * px) == 0 && top % (256 * px) == 0 && (hi - lo == 256 * px || (lo > 0 && hi == width)) && (bottom - top == 256 * px || (top > 0 && bottom == height));
++	if (full || (tile && !panel_backdrop))
++	{
++		// A background: it fills the screen, and what would make it look stretched goes over the top and the bottom.
++		for (uint32_t i = 0; i < count; i++)
++			pos[i].pos.y = height / 2 + int(std::lround(float(pos[i].pos.y - height / 2) / panel_squeeze));
++		return;
++	}
++	panel_clip = 1;
++	// What touches an edge goes on touching it.
++	const bool wide = !textured || hi - lo >= 600 * px;
++	for (uint32_t i = 0; i < count; i++)
++	{
++		const int x = pos[i].pos.x;
++		const bool edge = wide && (x <= px || x >= width - px);
++		if (!edge)
++			pos[i].pos.x = scaled(x, width / 2);
++	}
++}
++
+ void GSInterface::vertex_kick_xyz(Reg64<XYZBits> xyz)
+ {
+ 	shift_vertex_queue();
+@@ -1225,8 +1344,16 @@ void GSInterface::forget_in_render_pass_memoization()
+ 	mark_texture_state_dirty();
+ }
+ 
++void GSInterface::set_texture_replacer(TextureReplacer *replacer_)
++{
++	replacer = replacer_;
++	mark_texture_state_dirty();
++}
++
+ void GSInterface::recycle_image_handle(Vulkan::ImageHandle image)
+ {
++	if (is_replacement(*image))
++		return;
+ 	// If we're debugging we don't want the confusion of aliased image handles.
+ 	// It screws with debug label names.
+ 	if (!debug_mode.feedback_render_target)
+@@ -1618,6 +1745,8 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+ 	// live as long as we can maintain the render pass.
+ 	hasher.u64(desc.palette_bank);
+ 	hasher.u32(desc.samples);
++	if (replacer)
++		hasher.u32(replacer->generation());
+ 	auto *cached_index = render_pass.texture_map.find(hasher.get());
+ 
+ 	// For explicit feedback, we have to be super careful, and we skip these checks.
+@@ -1706,7 +1835,11 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+ 		{
+ 			TRACE("CACHE IMAGE", desc);
+ 			desc.hash = hasher.get();
+-			image = renderer.create_cached_texture(desc);
++			if (replacer && desc.samples == 1 && !render_pass.is_potential_feedback)
++				image = replacer->find(desc);
++			const bool replaced = bool(image);
++			if (!replaced)
++				image = renderer.create_cached_texture(desc);
+ 
+ 			// Long-term references can persist across render passes, and intended for normal resource textures.
+ 			// They will generally be invalidated when it's overwritten by a copy or FB write.
+@@ -1726,7 +1859,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+ 				{
+ 					if (tracker.register_cached_texture(state_tracker.tex.page_rects, desc.rect.levels,
+ 														csa_mask, render_pass.clut_instance,
+-														hasher.get(), image) == PageTracker::UploadStrategy::CPU)
++														hasher.get(), image) == PageTracker::UploadStrategy::CPU && !replaced)
+ 					{
+ 						renderer.promote_cached_texture_upload_cpu(state_tracker.tex.page_rects[0]);
+ 					}
+@@ -1740,9 +1873,10 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+ 				recycle_image_handle(image);
+ 			}
+ 
+-			renderer.commit_cached_texture(render_pass.tex_infos.size(),
+-			                               desc.rect.levels == 1 && !long_term_cache_texture &&
+-			                               !debug_mode.disable_sampler_feedback);
++			if (!replaced)
++				renderer.commit_cached_texture(render_pass.tex_infos.size(),
++				                               desc.rect.levels == 1 && !long_term_cache_texture &&
++				                               !debug_mode.disable_sampler_feedback);
+ 		}
+ 
+ 		texture_index = render_pass.tex_infos.size();
+@@ -1761,14 +1895,16 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+ 
+ 		TextureInfo info = {};
+ 		info.view = &image->get_view();
+-		info.info.sizes = vec4(float(width), float(height),
+-							   1.0f / float(info.view->get_view_width()),
+-							   1.0f / float(info.view->get_view_height()));
++		// A replacement shows the whole texture, in more detail: the coordinates stay those of the original.
++		const bool replacement = is_replacement(*image);
++		const uint32_t view_width = replacement ? 1u << std::min<uint32_t>(desc.tex0.desc.TW, TEX0Bits::MAX_SIZE_LOG2) : info.view->get_view_width();
++		const uint32_t view_height = replacement ? 1u << std::min<uint32_t>(desc.tex0.desc.TH, TEX0Bits::MAX_SIZE_LOG2) : info.view->get_view_height();
++		info.info.sizes = vec4(float(width), float(height), 1.0f / float(view_width), 1.0f / float(view_height));
+ 
+ 		if (uint32_t(desc.clamp.desc.WMS) == CLAMPBits::CLAMP)
+ 		{
+ 			info.info.region.x = 0.0f;
+-			info.info.region.z = float(info.view->get_view_width()) - 1.0f;
++			info.info.region.z = float(view_width) - 1.0f;
+ 		}
+ 		else if (uint32_t(desc.clamp.desc.WMS) == CLAMPBits::REGION_CLAMP)
+ 		{
+@@ -1779,7 +1915,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+ 		if (uint32_t(desc.clamp.desc.WMT) == CLAMPBits::CLAMP)
+ 		{
+ 			info.info.region.y = 0.0f;
+-			info.info.region.w = float(info.view->get_view_height()) - 1.0f;
++			info.info.region.w = float(view_height) - 1.0f;
+ 		}
+ 		else if (uint32_t(desc.clamp.desc.WMT) == CLAMPBits::REGION_CLAMP)
+ 		{
+@@ -1789,9 +1925,63 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+ 
+ 		info.info.bias.x = -float(desc.rect.x) * info.info.sizes.z;
+ 		info.info.bias.y = -float(desc.rect.y) * info.info.sizes.w;
++		if (replacement)
++			info.info.bias = vec2(0.0f);
+ 
+ 		info.info.arrayed = int(desc.samples > 1);
+ 		info.info.flags = long_term_cache_texture ? TEX_INFO_LONG_TERM_REFERENCE : 0;
++		if (replacement)
++			info.info.flags |= TEX_INFO_REPLACEMENT | (int(info.view->get_view_width() / std::max(1u, view_width)) << TEX_INFO_SCALE_OFFSET);
++		if (replacement && info.view->get_view_width() == 2 * info.view->get_view_height() && uint32_t(desc.tex0.desc.TW) == uint32_t(desc.tex0.desc.TH))
++			info.info.flags = (info.info.flags & ~0x7F00) | TEX_INFO_TWO_FACES;
++		if (replacer && desc.samples == 1)
++			info.info.flags |= replacer->paint(desc) << TEX_INFO_PAINT_OFFSET;
++		if (desc.tex0.desc.TBP0 == 0x3100 && desc.tex0.desc.TW == 7 && desc.tex0.desc.TH == 7 && !is_palette_format(psm))
++			info.info.flags |= 3 << TEX_INFO_PAINT_OFFSET; // the glow of the whole picture
++		// Speed Racer port: the measures of a shape (see draw_shape in the shader) come with the clock and
++		// with how long the shape has been on the screen, for the backgrounds that move.
++		if (replacement && info.view->get_view_width() == 16 && info.view->get_view_height() == 1)
++		{
++			struct Seen { double first, last; };
++			static std::unordered_map<uint64_t, Seen> seen;
++			const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++			static const double start = now;
++			const auto it = seen.try_emplace(info.view->get_cookie(), Seen{now, now}).first;
++			if (now - it->second.last > 0.25)
++				it->second.first = now;
++			it->second.last = now;
++			info.info.region.x = float(std::fmod(now - start, 3600.0));
++			info.info.region.y = float(now - it->second.first);
++			// how much of the shape is shown, and the form of a dot of the screen
++			info.info.region.z = panel_from;
++			info.info.region.w = panel_part;
++			info.info.bias = vec2(panel_shape, panel_squeeze);
++		}
++		// The logo of the light panel, told by its unusual height: a light runs over it a moment after it comes
++		// in and then every few seconds.
++		if (replacement && info.view->get_view_width() == 2048 && info.view->get_view_height() == 2040)
++		{
++			static double first = 0.0, last = 0.0;
++			const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++			if (now - last > 0.25)
++				first = now;
++			last = now;
++			const double at = std::fmod(now - first, 5.5) - 0.55;
++			if (at > 0.0 && at < 0.9)
++				info.info.flags |= (1 + int(at / 0.9 * 126.0)) << TEX_INFO_SHINE_OFFSET;
++		}
++		// The fire of the engines and of the tyres, told by its unusual height too: it runs on its own clock.
++		if (replacement)
++		{
++			const uint32_t wide = info.view->get_view_width(), high = info.view->get_view_height();
++			const int kind = wide == 2048 && high == 508 ? 1 : wide == 1024 && high == 1020 ? 2 : wide == 512 && high == 508 ? 3 : wide == 1024 && high == 508 ? 4 : 0;
++			if (kind)
++			{
++				static const auto start = std::chrono::steady_clock::now();
++				const double at = std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), 8.0) / 8.0;
++				info.info.flags |= (kind << TEX_INFO_FIRE_OFFSET) | (int(at * 32767.0) << TEX_INFO_FIRE_CLOCK_OFFSET);
++			}
++		}
+ 		if (info.info.arrayed)
+ 			render_pass.tex_infos_has_super_samples = true;
+ 
+@@ -1827,6 +2017,14 @@ void GSInterface::drawing_kick_update_state(FBFeedbackMode feedback_mode, const
+ 		uint32_t tex_index = drawing_kick_update_texture(feedback_mode, uv_bb, bb);
+ 		p.tex = tex_index << TEX_TEXTURE_INDEX_OFFSET;
+ 		p.tex |= ctx.tex1.desc.MMAG == TEX1Bits::LINEAR ? TEX_SAMPLER_MAG_LINEAR_BIT : 0;
++		// Speed Racer port: letters and gauges are drawn one dot of the picture per dot of the console's
++		// screen. With more samples than that, let them blend instead of growing into blocks.
++		// The bars of the gauges are full-colour pictures cut off at the level they show.
++		bool bar = ctx.tex0.desc.PSM == PSMCT32 && ctx.test.desc.ATE && ctx.test.desc.ATST == ATST_GREATER &&
++		           !prim.desc.ABE && prim.desc.FST && ctx.tex1.desc.MMAG == TEX1Bits::NEAREST;
++		if (sampling_rate_y_log2 != 0 && smooth_flat_pictures && (ctx.tex0.desc.PSM == PSMT8 || ctx.tex0.desc.PSM == PSMT4 || bar) &&
++		    !(tex_index < MaxTextures && render_pass.tex_infos[tex_index].info.arrayed))
++			p.tex |= TEX_SAMPLER_MAG_LINEAR_BIT | TEX_SMOOTH_FLAT_BIT | (bar ? TEX_ROUND_CUT_BIT : 0);
+ 		p.tex |= ctx.clamp.desc.has_horizontal_clamp() ? TEX_SAMPLER_CLAMP_S_BIT : 0;
+ 		p.tex |= ctx.clamp.desc.has_vertical_clamp() ? TEX_SAMPLER_CLAMP_T_BIT : 0;
+ 
+@@ -2520,6 +2718,57 @@ void GSInterface::drawing_kick_append()
+ 		}
+ 	}
+ 
++	// Speed Racer port: the panel and the menus are plain pictures at no depth, drawn over everything with the smallest alpha
++	// test. On a screen wider than the one they were made for they keep their shape.
++	if (weather_waits)
++	{
++		// Rain comes over the finished 3D: when the panel begins, or when the picture is copied to the screen.
++		if (ctx.frame.desc.FBP == 0 && !ctx.zbuf.desc.ZMSK && num_vertices == 3 && pos[0].z != 0)
++		{
++			weather_frame = ctx.frame.bits;
++			weather_zbuf = ctx.zbuf.bits;
++			weather_shapes++;
++		}
++		else if (weather_shapes >= 1500 && ctx.frame.desc.FBP == 0 && !ctx.zbuf.desc.ZMSK && num_vertices == 2 && pos[0].z == 0 && pos[1].z == 0)
++			apply_weather(); // the depth is wiped for something that turns in front, like the numbers of the start
++		else if (weather_zbuf && ((ctx.frame.desc.FBP == 0 && ctx.zbuf.desc.ZMSK && (ctx.test.bits & 0x7000f) == 0x3000d && num_vertices > 1 && pos[0].z == 0 && pos[1].z == 0) || ctx.frame.desc.FBP == 0x12c))
++			apply_weather();
++	}
++	static const int skip_test = std::getenv("SR_SKIP") ? std::atoi(std::getenv("SR_SKIP")) : 0;
++	if ((skip_test & 1) && ctx.frame.desc.FBP == 0 && num_vertices == 2 && prim.desc.TME && ctx.tex0.desc.TBP0 == 0x3100)
++		return;
++	if ((skip_test & 2) && ctx.frame.desc.FBP == 0 && num_vertices == 3 && prim.desc.TME && ctx.tex0.desc.TBP0 == 0)
++		return;
++	panel_clip = 0;
++	if (ctx.frame.desc.FBP == 0 && ctx.zbuf.desc.ZMSK && (ctx.test.bits & 0x7000f) == 0x3000d && num_vertices > 1 && pos[0].z == 0 && pos[1].z == 0 && (num_vertices < 3 || pos[2].z == 0))
++		place_panel(pos, num_vertices, prim.desc.TME != 0, ctx.tex0.desc);
++
++	if (prim_log_on)
++	{
++		// Speed Racer port, tests: every group of shapes of one picture.
++		struct Group { uint64_t key[4]; int lo[2], hi[2]; uint32_t zlo, zhi; float qlo, qhi; int n; double c[4]; };
++		static Group g = {};
++		const uint64_t key[4] = {uint64_t(num_vertices) | (uint64_t(quad) << 4) | (uint64_t(prim.words[0]) << 8), prim.desc.TME ? ctx.tex0.bits : 0, ctx.test.bits | (uint64_t(ctx.zbuf.desc.ZMSK) << 40), (uint64_t(ctx.frame.desc.FBP) << 48) | (ctx.alpha.bits & 0xffffffffffull)};
++		if (std::memcmp(key, g.key, sizeof(key)) != 0)
++		{
++			if (g.n)
++				std::fprintf(stderr, "[prim] n=%d x=%.1f..%.1f y=%.1f..%.1f z=%08x..%08x q=%g..%g rgba=%.0f,%.0f,%.0f,%.0f clut=%x size=%dx%d prim=%llx tbp=%llx test=%llx zmsk=%d fbp=%llx alpha=%llx\n", g.n, g.lo[0] / 16.0, g.hi[0] / 16.0, g.lo[1] / 16.0, g.hi[1] / 16.0, g.zlo, g.zhi, g.qlo, g.qhi, g.c[0] / (g.n * num_vertices), g.c[1] / (g.n * num_vertices), g.c[2] / (g.n * num_vertices), g.c[3] / (g.n * num_vertices), unsigned((g.key[1] >> 37) & 0x3fff), 1 << ((g.key[1] >> 26) & 15), 1 << ((g.key[1] >> 30) & 15),
++				             (unsigned long long)g.key[0], (unsigned long long)(g.key[1] & 0x3fff), (unsigned long long)(g.key[2] & 0xffffffffffull), int(g.key[2] >> 40), (unsigned long long)(g.key[3] >> 48), (unsigned long long)(g.key[3] & 0xffffffffffull));
++			g = {};
++			std::memcpy(g.key, key, sizeof(key));
++			g.lo[0] = g.lo[1] = INT32_MAX; g.hi[0] = g.hi[1] = INT32_MIN; g.zlo = ~0u; g.qlo = 1e30f; g.qhi = -1e30f;
++		}
++		for (uint32_t i = 0; i < num_vertices; i++)
++		{
++			g.lo[0] = std::min(g.lo[0], pos[i].pos.x); g.hi[0] = std::max(g.hi[0], pos[i].pos.x);
++			g.lo[1] = std::min(g.lo[1], pos[i].pos.y); g.hi[1] = std::max(g.hi[1], pos[i].pos.y);
++			g.zlo = std::min<uint32_t>(g.zlo, pos[i].z); g.zhi = std::max<uint32_t>(g.zhi, pos[i].z);
++			g.qlo = std::min(g.qlo, attr[i].q); g.qhi = std::max(g.qhi, attr[i].q);
++			for (int k = 0; k < 4; k++) g.c[k] += (attr[i].rgba >> (8 * k)) & 255;
++		}
++		g.n++;
++	}
++
+ 	ivec2 lo_pos = muglm::min(pos[0].pos, pos[1].pos);
+ 	ivec2 hi_pos = muglm::max(pos[0].pos, pos[1].pos);
+ 
+@@ -2553,6 +2802,7 @@ void GSInterface::drawing_kick_append()
+ 		hi_pos += ivec2(1);
+ 	}
+ 
++	const int panel_lo = lo_pos.x, panel_hi = hi_pos.x;
+ 	if (get_and_clear_dirty_flag(STATE_DIRTY_SCISSOR_BIT))
+ 	{
+ 		ivec2 sci_lo = ivec2(ctx.scissor.desc.SCAX0, ctx.scissor.desc.SCAY0);
+@@ -2568,6 +2818,14 @@ void GSInterface::drawing_kick_append()
+ 
+ 	lo_pos = muglm::max(lo_pos, render_pass.scissor_lo);
+ 	hi_pos = muglm::min(hi_pos, render_pass.scissor_hi);
++	if (panel_clip)
++	{
++		// Speed Racer port: the place a text may use goes where the text went.
++		const auto side = [this](int v) { return 320.0f + float(v - 320) * panel_squeeze; };
++		const int lo = render_pass.scissor_lo.x, hi = render_pass.scissor_hi.x;
++		lo_pos.x = std::max(panel_lo, panel_clip == 2 || lo <= 0 ? 0 : int(std::floor(side(lo))));
++		hi_pos.x = std::min(panel_hi, panel_clip == 2 || hi >= 639 ? 639 : int(std::ceil(side(hi + 1))) - 1);
++	}
+ 	ivec4 bb = ivec4(lo_pos, hi_pos);
+ 
+ 	// Check for degenerate BB. Can happen if primitive is clipped away completely by scissor.
+@@ -3015,6 +3273,32 @@ void GSInterface::flush_pending_transfer(bool keep_alive)
+ 		transfer_state.copy.host_data_size_offset = transfer_state.last_flushed_qwords * sizeof(uint64_t);
+ 		transfer_state.copy.host_data_size_required = transfer_state.required_qwords * sizeof(uint64_t);
+ 
++		// Speed Racer port: a film comes as a whole screen. On a wider one it keeps its shape and fills it: its own black
++		// strips go over the top and the bottom.
++		if (panel_squeeze < 0.999f && transfer_state.copy.bitbltbuf.desc.DBP == 0 && transfer_state.copy.bitbltbuf.desc.DPSM == 0 &&
++		    transfer_state.copy.trxreg.desc.RRW == 640 && transfer_state.copy.trxreg.desc.RRH == 480 && transfer_state.last_flushed_qwords == 0 &&
++		    transfer_state.host_to_local_payload.size() * sizeof(uint64_t) >= 640 * 480 * 4)
++		{
++			static std::vector<uint8_t> film;
++			auto *data = reinterpret_cast<uint8_t *>(transfer_state.host_to_local_payload.data());
++			constexpr int row = 640 * 4;
++			film.assign(data, data + 480 * row);
++			for (int y = 0; y < 480; y++)
++			{
++				const float from = std::max(0.0f, 240.0f + (float(y) + 0.5f - 240.0f) * panel_squeeze - 0.5f);
++				const int first = std::min(int(from), 479), next = std::min(first + 1, 479), part = int((from - float(first)) * 256.0f);
++				const uint8_t *a = film.data() + first * row, *b = film.data() + next * row;
++				uint8_t *out = data + y * row;
++				for (int x = 0; x < row; x++)
++					out[x] = uint8_t((a[x] * (256 - part) + b[x] * part) >> 8);
++			}
++		}
++
++		if (replacer)
++			replacer->upload(transfer_state.copy);
++		if (prim_log_on)
++			std::fprintf(stderr, "[up] dbp=%x psm=%x w=%u h=%u x=%u y=%u\n", unsigned(transfer_state.copy.bitbltbuf.desc.DBP), unsigned(transfer_state.copy.bitbltbuf.desc.DPSM), unsigned(transfer_state.copy.trxreg.desc.RRW), unsigned(transfer_state.copy.trxreg.desc.RRH), unsigned(transfer_state.copy.trxpos.desc.DSAX), unsigned(transfer_state.copy.trxpos.desc.DSAY));
++
+ 		// This is an arbitrarily chosen value to deal with known problematic games.
+ 		constexpr uint32_t CopyCacheHazardLimit = 400;
+ 
+@@ -3183,6 +3467,9 @@ void GSInterface::init_transfer()
+ 	transfer_state.copy.trxreg = registers.trxreg;
+ 	transfer_state.copy.trxpos = registers.trxpos;
+ 	transfer_state.copy.bitbltbuf = registers.bitbltbuf;
++	static const bool sr_steps = std::getenv("SR_TEXSTEPS") != nullptr;
++	if (sr_steps)
++		std::fprintf(stderr, "[step] - begin dbp=%x psm=%x w=%u h=%u dir=%u\n", unsigned(registers.bitbltbuf.desc.DBP), unsigned(registers.bitbltbuf.desc.DPSM), unsigned(registers.trxreg.desc.RRW), unsigned(registers.trxreg.desc.RRH), unsigned(registers.trxdir.desc.XDIR));
+ 
+ 	auto XDIR = transfer_state.copy.trxdir.desc.XDIR;
+ 
+@@ -3206,6 +3493,8 @@ void GSInterface::init_transfer()
+ 
+ 		transfer_state.copy.needs_shadow_vram = tracker.mark_transfer_copy(dst_rect, src_rect);
+ 		tracker.invalidate_texture_cache(render_pass.clut_instance);
++		if (replacer)
++			replacer->move(transfer_state.copy);
+ 		renderer.copy_vram(transfer_state.copy, dst_rect);
+ 		invalidate_promoted_backbuffer(transfer_state.copy.bitbltbuf.desc.DBP / PGS_BLOCKS_PER_PAGE);
+ 	}
+@@ -4635,6 +4924,15 @@ void GSInterface::register_backbuffer_promotion_fbp(uint32_t fbp)
+ 
+ ScanoutResult GSInterface::vsync(const VSyncInfo &info_)
+ {
++	panel_backdrop = false;
++	static const int prim_log_every = std::getenv("SR_PRIMS") ? std::atoi(std::getenv("SR_PRIMS")) : 0;
++	static int prim_log_frame = 0;
++	if (prim_log_every)
++	{
++		prim_log_on = ++prim_log_frame % prim_log_every < 3;
++		if (prim_log_on)
++			std::fprintf(stderr, "[prim] ---- picture %d\n", prim_log_frame);
++	}
+ 	auto info = info_;
+ 	auto ffmd = priv_registers.smode2.FFMD;
+ 
+diff --git a/gs/gs_interface.hpp b/gs/gs_interface.hpp
+index 9f05da8..6834478 100644
+--- a/gs/gs_interface.hpp
++++ b/gs/gs_interface.hpp
+@@ -258,6 +258,13 @@ public:
+ 	void set_super_sampling_rate(SuperSampling super_sampling, bool ordered_grid, bool super_sampled_textures);
+ 	void set_debug_mode(const DebugMode &mode);
+ 	void set_hacks(const Hacks &hacks);
++	void set_texture_replacer(struct TextureReplacer *replacer_);
++	// squeeze: width of the panel and the menus, 1: as they were made; shape: how wide a dot is for its height on the screen they were made for
++	GSRenderer::Spare trim_spare(bool drop) { return renderer.trim_slab_cache(drop); } // pictures kept for later that nobody has asked for since the last call
++	void set_panel(float squeeze, float shape) { panel_squeeze = squeeze; panel_shape = shape; }
++	// The weather of the next picture, drawn over its 3D before the panel; none: it stays as the game made it.
++	float weather_cover() const { return renderer.weather_cover(); } // how much of a roof is over the player, any thread
++	void set_weather(const WeatherData *data) { if (weather_waits && weather_zbuf) apply_weather(); weather_waits = data != nullptr; if (data) weather = *data; } // a picture without a panel ends here
+ 
+ 	// Optional interface if application wants to listen for these IRQ related events.
+ 	void set_signal_interface(SignalInterface *iface);
+@@ -320,6 +327,16 @@ private:
+ 
+ 	PageTracker tracker;
+ 	GSRenderer renderer;
++	struct TextureReplacer *replacer = nullptr;
++	float panel_squeeze = 1.0f, panel_shape = 1.0f, panel_from = 0.0f, panel_part = 1.0f;
++	bool panel_backdrop = false;
++	WeatherData weather = {};
++	bool weather_waits = false;
++	uint32_t weather_shapes = 0; // of the 3D so far
++	uint64_t weather_frame = 0, weather_zbuf = 0; // where the 3D of this picture was drawn
++	void apply_weather();
++	int panel_clip = 0; // of the shape being drawn. 1: it was moved with the panel, 2: it belongs to an edge of the screen
++	void place_panel(VertexPosition *pos, uint32_t count, bool textured, const TEX0Bits &tex0);
+ 	uint32_t vram_size = 0;
+ 	DebugMode debug_mode;
+ 	Hacks hacks;
+@@ -617,6 +634,7 @@ private:
+ 	uint32_t sampling_rate_x_log2 = 0;
+ 	uint32_t sampling_rate_y_log2 = 0;
+ 	bool super_sampled_textures = false;
++	bool smooth_flat_pictures = false; // Speed Racer port: goes with the option above
+ 
+ 	void reset_context_state_registers();
+ 
+diff --git a/gs/gs_renderer.cpp b/gs/gs_renderer.cpp
+index dbe032d..be61b69 100644
+--- a/gs/gs_renderer.cpp
++++ b/gs/gs_renderer.cpp
+@@ -3,6 +3,10 @@
+ // SPDX-FileContributor: Runar Heyer
+ // SPDX-License-Identifier: LGPL-3.0+
+ 
++#include "shaders/sr_sample_circuit.hpp"
++#include "shaders/sr_ubershader.hpp"
++#include "shaders/sr_triangle_setup.hpp"
++#include "shaders/sr_weather.hpp"
+ #include "gs_renderer.hpp"
+ #include "logging.hpp"
+ #include "gs_interface.hpp"
+@@ -24,10 +28,34 @@
+ #pragma GCC diagnostic ignored "-Wformat-security"
+ #endif
+ 
++#include "sr_pipelines.hpp"
++#include <memory>
++#include <chrono>
++#include <atomic>
++#include <unordered_map>
++#include <sstream>
++#include <unordered_set>
++#include <string>
++#ifdef _WIN32
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#undef small
++#undef near
++#undef far
++#endif
++namespace Vulkan { std::string sr_describe_pipeline(const DeferredPipelineCompile &compile); extern const char *(*sr_program_name)(const Program *program); }
++static std::unordered_map<const void *, std::string> sr_program_names;
++
+ namespace ParallelGS
+ {
+ // If we've seen a normal render pass, just flush right away.
+ // Normal 3D games seem to be between 4k and 40k primitives per frame.
++static std::vector<std::string> sr_passes; // SR_FLUSH: the passes since the last sending
+ static constexpr uint32_t MinimumPrimitivesForFlush = 4096;
+ // If there is a lot of back to back (small render passes). This should only trigger first for insane feedback loops.
+ static constexpr uint32_t MinimumRenderPassForFlush = 1024;
+@@ -454,8 +482,38 @@ bool GSRenderer::can_potentially_super_sample() const
+ 	return buffers.gpu->get_create_info().size > vram_size * 2;
+ }
+ 
++// Speed Racer port: the parts of a picture drawn with one sample asked for the group size of the parts with many, which made them
++// another variant in each quality. Where the card's smallest group is large enough for both, they are the same one.
++void GSRenderer::sr_shading_subgroups(Vulkan::CommandBuffer &cmd, uint32_t minimum_log2) const
++{
++	if ((1u << minimum_log2) <= device->get_device_features().vk13_props.minSubgroupSize)
++		minimum_log2 = 0;
++	if (device->supports_subgroup_size_log2(true, 6, 6))
++		cmd.set_subgroup_size_log2(true, 6, 6);
++	else if (device->supports_subgroup_size_log2(true, minimum_log2, 6))
++		cmd.set_subgroup_size_log2(true, minimum_log2, 6);
++}
++
+ void GSRenderer::kick_compilation_tasks()
+ {
++	sr_weather_programs();
++	// Speed Racer port: exactly what the game was seen to use in every quality and weather (sr_pipelines.hpp; SR_PIPES=1 lists what
++	// still had to be prepared while playing), instead of every variant there could be. What this quality needs comes first.
++	const std::pair<const char *, Vulkan::Program *> names[] = {
++		{ "u00", shaders.ubershader[0][0] }, { "u01", shaders.ubershader[0][1] }, { "u10", shaders.ubershader[1][0] }, { "u11", shaders.ubershader[1][1] },
++		{ "setup", shaders.triangle_setup }, { "single", shaders.single_sample_heuristic }, { "bins", shaders.binning }, { "copy", shaders.vram_copy },
++		{ "up0", shaders.upload[0] }, { "up1", shaders.upload[1] }, { "clut", shaders.clut_write }, { "clear", shaders.qword_clear },
++		{ "seen", shaders.sampler_feedback }, { "ext", shaders.extwrite }, { "wread", sr_weather.read }, { "wshade", sr_weather.shade },
++		{ "wwrite", sr_weather.write }, { "drops", sr_weather.rain }, { "glass", sr_weather.glass }, { "scan0", sample_quad[0] }, { "scan1", sample_quad[1] }, { "blit", blit_quad }, { "weave", weave_quad },
++	};
++	std::unordered_map<std::string, Vulkan::Program *> programs;
++	sr_program_names.clear();
++	for (auto &n : names)
++	{
++		programs[n.first] = n.second;
++		sr_program_names[n.second] = n.first;
++	}
++	Vulkan::sr_program_name = [](const Vulkan::Program *p) { auto it = sr_program_names.find(p); return it == sr_program_names.end() ? "?" : it->second.c_str(); };
+ 	const char *env = getenv("PGS_SKIP_COMPILATION_TASKS");
+ 	if (env && strcmp(env, "1") == 0)
+ 	{
+@@ -463,293 +521,129 @@ void GSRenderer::kick_compilation_tasks()
+ 		return;
+ 	}
+ 
+-	// Pre-prime all potential shader variants early.
+-	std::vector<Vulkan::DeferredPipelineCompile> tasks;
++	struct Task { int turn; Vulkan::DeferredPipelineCompile compile; bool drawn; };
++	std::vector<Task> tasks;
+ 	compilation_tasks_active = true;
+-
++	const uint32_t rate_x = uint32_t(sr_sampling_log2) & 0xf, rate_y = uint32_t(sr_sampling_log2) >> 4;
++	Vulkan::ImageHandle small, wide;
+ 	{
+-		auto cmd = device->request_command_buffer();
+-		cmd->set_program(shaders.ubershader[0][0]);
+-		Vulkan::DeferredPipelineCompile deferred = {};
+-
+-		static const struct { uint32_t sample_x, sample_y; } sampling_rates[] = {
+-			{ 0, 0 },
+-			{ 0, 1 },
+-			{ 1, 1 },
+-			{ 0, 2 },
+-			{ 1, 2 },
+-			{ 2, 2 },
+-			{ 1, 3 },
+-		};
+-
+-		static const uint32_t variant_flags[] = {
+-			0,
+-			VARIANT_FLAG_HAS_AA1_BIT,
+-			VARIANT_FLAG_HAS_SCANMSK_BIT,
+-			VARIANT_FLAG_HAS_AA1_BIT | VARIANT_FLAG_HAS_SCANMSK_BIT,
+-			VARIANT_FLAG_FEEDBACK_BIT,
+-			VARIANT_FLAG_FEEDBACK_BIT | VARIANT_FLAG_HAS_AA1_BIT,
+-			VARIANT_FLAG_FEEDBACK_BIT | VARIANT_FLAG_HAS_SCANMSK_BIT,
+-			VARIANT_FLAG_FEEDBACK_BIT | VARIANT_FLAG_HAS_AA1_BIT | VARIANT_FLAG_HAS_SCANMSK_BIT,
+-		};
+-
+-		// Prime all common combinations.
+-		static const struct { uint32_t color_psm, depth_psm; } formats[] = {
+-			{ PSMCT24, PSMZ24 },
+-			{ PSMCT32, PSMZ24 },
+-			{ PSMCT16S, PSMZ24 },
+-			{ PSMCT24, PSMZ16S },
+-			{ PSMCT32, PSMZ16S },
+-			{ PSMCT16S, PSMZ16S },
+-			{ PSMCT24, UINT32_MAX },
+-			{ PSMCT32, UINT32_MAX },
+-			{ PSMCT16S, UINT32_MAX },
+-			{ PSMZ24, UINT32_MAX },
+-			{ PSMZ32, UINT32_MAX },
+-			{ PSMZ16S, UINT32_MAX },
+-			{ PSMZ16, UINT32_MAX },
+-		};
+-
+-		static const struct { uint32_t feedback_psm, feedback_cpsm; } feedbacks[] = {
+-			{ PSMCT32, 0 },
+-			{ PSMCT24, 0 },
+-			{ PSMCT16S, 0 },
+-			{ PSMT4HL, PSMCT32 },
+-			{ PSMT4HL, PSMCT16 },
+-			{ PSMT4HH, PSMCT32 },
+-			{ PSMT4HH, PSMCT16 },
+-			{ PSMT8H, PSMCT32 },
+-			{ PSMT8H, PSMCT16 },
+-		};
+-
+-		cmd->set_specialization_constant_mask(0xff);
+-		cmd->enable_subgroup_size_control(true);
+-
+-		static const struct
+-		{
+-			uint32_t lo, hi;
+-		} subgroup_configs[] = {
+-			{ 6, 6 },
+-			{ 4, 6 },
+-			{ 3, 6 },
+-			{ 2, 6 },
+-		};
+-
+-		for (auto &subgroup_config : subgroup_configs)
++		auto info = Vulkan::ImageCreateInfo::immutable_2d_image(16, 16, VK_FORMAT_R8G8B8A8_UNORM);
++		info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++		info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
++		small = device->create_image(info);
++		info.format = VK_FORMAT_R16G16B16A16_SFLOAT;
++		wide = device->create_image(info);
++	}
++	for (const char *line : sr_pipelines)
++	{
++		std::istringstream in(line);
++		std::string kind;
++		uint32_t mask = 0, spec[8] = {};
++		in >> kind;
++		const bool drawn = kind == "graphics";
++		if (drawn)
++			in >> kind;
++		in >> mask;
++		for (uint32_t bit = 0; bit < 8; bit++)
++			if (mask & (1u << bit))
++				in >> spec[bit];
++		auto it = programs.find(kind);
++		static const bool dry = getenv("SR_NOWEATHER") != nullptr; // the driver fell with these the last time: the game goes on without weather
++		if (dry && (kind == "drops" || kind == "glass" || kind == "wread" || kind == "wshade" || kind == "wwrite"))
++			continue;
++		if (!in || it == programs.end() || !it->second || (drawn && (!small || !wide)))
+ 		{
+-			if (device->supports_subgroup_size_log2(true, subgroup_config.lo, subgroup_config.hi))
+-				cmd->set_subgroup_size_log2(true, subgroup_config.lo, subgroup_config.hi);
+-			else
+-				continue;
+-
+-			for (auto &format : formats)
+-			{
+-				for (auto &flags : variant_flags)
+-				{
+-					for (auto &rates : sampling_rates)
+-					{
+-						for (auto &feedback : feedbacks)
+-						{
+-							if ((flags & VARIANT_FLAG_FEEDBACK_BIT) != 0)
+-							{
+-								if (swizzle_compat_key(feedback.feedback_psm) != swizzle_compat_key(format.color_psm))
+-									continue;
+-							}
+-							else if (feedback.feedback_psm != 0 || feedback.feedback_cpsm != 0)
+-								continue;
+-
+-							cmd->set_specialization_constant(0, rates.sample_x);
+-							cmd->set_specialization_constant(1, rates.sample_y);
+-							cmd->set_specialization_constant(2, format.color_psm);
+-							cmd->set_specialization_constant(3, format.depth_psm);
+-							cmd->set_specialization_constant(4, vram_size - 1);
+-							cmd->set_specialization_constant(6, feedback.feedback_psm);
+-							cmd->set_specialization_constant(7, feedback.feedback_cpsm);
+-
+-							uint32_t active_flags =
+-									flags | (rates.sample_y ? VARIANT_FLAG_HAS_SUPER_SAMPLE_REFERENCE_BIT : 0);
+-							cmd->set_specialization_constant(5, active_flags);
+-							cmd->extract_pipeline_state(deferred);
+-							tasks.push_back(deferred);
+-
+-							if (rates.sample_y != 0)
+-							{
+-								active_flags |= VARIANT_FLAG_HAS_TEXTURE_ARRAY_BIT;
+-								cmd->set_specialization_constant(5, active_flags);
+-								cmd->extract_pipeline_state(deferred);
+-								tasks.push_back(deferred);
+-							}
+-
+-							if (rates.sample_x == 0 && rates.sample_y == 0 && can_potentially_super_sample())
+-							{
+-								cmd->set_specialization_constant(
+-									5, flags | VARIANT_FLAG_HAS_SUPER_SAMPLE_REFERENCE_BIT);
+-								cmd->extract_pipeline_state(deferred);
+-								tasks.push_back(deferred);
+-							}
+-						}
+-					}
+-				}
+-			}
+-
+-			// If device has wave64, we always use it.
+-			if (device->supports_subgroup_size_log2(true, 6, 6))
+-				break;
++			LOGW("Cannot prepare \"%s\".\n", line);
++			continue;
+ 		}
+-
+-		device->submit_discard(cmd);
+-	}
+-
+-	{
+-		Vulkan::DeferredPipelineCompile deferred = {};
+ 		auto cmd = device->request_command_buffer();
+-		cmd->set_program(shaders.vram_copy);
+-
+-		static const struct { uint32_t wg_size, psm; } formats[] = {
+-			{ 64, PSMCT32 },
+-			{ 64, PSMCT24 },
+-			{ 64, PSMCT16 },
+-			{ 64, PSMCT16S },
+-			{ 64, PSMZ32 },
+-			{ 64, PSMZ24 },
+-			{ 64, PSMZ16 },
+-			{ 64, PSMZ16S },
+-			{ 64, PSMT8 },
+-			{ 64, PSMT8H },
+-			{ 64, PSMT4HH },
+-			{ 64, PSMT4HL },
+-			{ 32, PSMT4 },
+-			{ 64, PSMT4 },
+-		};
+-
+-		cmd->set_specialization_constant_mask(0x7f);
+-		cmd->set_specialization_constant(3, vram_size - 1);
+-		cmd->set_specialization_constant(4, HOST_TO_LOCAL);
+-		cmd->set_specialization_constant(5, uint32_t(can_potentially_super_sample()));
+-
+-		for (auto &format : formats)
++		if (drawn)
+ 		{
+-			cmd->set_specialization_constant(0, format.wg_size);
+-			cmd->set_specialization_constant(1, format.psm);
+-			cmd->set_specialization_constant(2, format.psm);
+-
+-			for (unsigned prepare_only = 0; prepare_only < 2; prepare_only++)
++			// Only the state is wanted: this list of orders is thrown away.
++			Vulkan::RenderPassInfo rp = {};
++			rp.num_color_attachments = 1;
++			rp.color_attachments[0] = &small->get_view();
++			rp.store_attachments = 1u;
++			if (kind == "glass") // two pictures at once
+ 			{
+-				cmd->set_specialization_constant(6, prepare_only);
+-				cmd->extract_pipeline_state(deferred);
+-				tasks.push_back(deferred);
++				rp.num_color_attachments = 2;
++				rp.color_attachments[0] = &wide->get_view();
++				rp.color_attachments[1] = &small->get_view();
++				rp.store_attachments = 3u;
+ 			}
+-		}
+-
+-		device->submit_discard(cmd);
+-	}
+-
+-	{
+-		Vulkan::DeferredPipelineCompile deferred = {};
+-		auto cmd = device->request_command_buffer();
+-		cmd->set_specialization_constant_mask(0x7);
+-
+-		static const struct { uint32_t psm; uint32_t cpsm; } formats[] = {
+-			{ PSMCT32, 0 },
+-			{ PSMCT24, 0 },
+-			{ PSMCT16, 0 },
+-			{ PSMCT16S, 0 },
+-			{ PSMZ32, 0 },
+-			{ PSMZ24, 0 },
+-			{ PSMZ16, 0 },
+-			{ PSMZ16S, 0 },
+-			{ PSMT8, PSMCT32 },
+-			{ PSMT8, PSMCT16 },
+-			{ PSMT4, PSMCT32 },
+-			{ PSMT4, PSMCT16 },
+-			{ PSMT4HH, PSMCT32 },
+-			{ PSMT4HH, PSMCT16 },
+-			{ PSMT4HL, PSMCT32 },
+-			{ PSMT4HL, PSMCT16 },
+-		};
+-
+-		const uint32_t vram_masks[] = { PageSize - 1, vram_size - 1 };
+-
+-		for (auto &format : formats)
+-		{
+-			cmd->set_specialization_constant(0, format.psm);
+-			cmd->set_specialization_constant(2, format.cpsm);
+-
+-			for (auto mask : vram_masks)
++			cmd->begin_render_pass(rp);
++			cmd->set_opaque_sprite_state();
++			if (kind == "drops" || kind == "glass")
+ 			{
+-				cmd->set_specialization_constant(1, mask);
+-				for (auto *prog : shaders.upload)
+-				{
+-					cmd->set_program(prog);
+-					cmd->extract_pipeline_state(deferred);
+-					tasks.push_back(deferred);
+-				}
++				cmd->set_blend_enable(true);
++				cmd->set_blend_factors(VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE);
++				cmd->set_blend_op(VK_BLEND_OP_ADD);
++				cmd->set_primitive_topology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
+ 			}
+ 		}
+-
+-		device->submit_discard(cmd);
+-	}
+-
+-	{
+-		Vulkan::DeferredPipelineCompile deferred = {};
+-		auto cmd = device->request_command_buffer();
+-		cmd->set_program(shaders.binning);
+-		cmd->set_specialization_constant_mask(0x1f);
+-		cmd->enable_subgroup_size_control(true);
+-
+-		for (uint32_t hier_binning_size = 1; hier_binning_size <= 4; hier_binning_size *= 2)
++		cmd->set_program(it->second);
++		cmd->set_specialization_constant_mask(mask);
++		for (uint32_t bit = 0; bit < 8; bit++)
++			if (mask & (1u << bit))
++				cmd->set_specialization_constant(bit, spec[bit]);
++		int turn = 1;
++		if (kind[0] == 'u' && kind[1] != 'p')
+ 		{
+-			for (uint32_t sampling_rate_non_zero = 0; sampling_rate_non_zero < 2; sampling_rate_non_zero++)
+-			{
+-				for (uint32_t prim_size = 1; prim_size <= 64; prim_size *= 2)
+-				{
+-					if (prim_size != 1 && hier_binning_size == 1)
+-						continue;
+-
+-					set_hierarchical_binning_subgroup_config(*cmd, hier_binning_size);
+-					cmd->set_specialization_constant(2, sampling_rate_non_zero);
+-					cmd->set_specialization_constant(3, hier_binning_size);
+-					cmd->set_specialization_constant(4, prim_size);
+-
+-					for (uint32_t feedback = 0; feedback < 2; feedback++)
+-					{
+-						cmd->set_specialization_constant(1, feedback);
+-						cmd->extract_pipeline_state(deferred);
+-						tasks.push_back(deferred);
+-					}
+-				}
+-			}
++			cmd->enable_subgroup_size_control(true);
++			sr_shading_subgroups(*cmd, spec[0] + spec[1]);
+ 		}
+-
++		else if (kind == "bins")
++		{
++			cmd->enable_subgroup_size_control(true);
++			set_hierarchical_binning_subgroup_config(*cmd, spec[3]); // sets the first number for this card
++		}
++		if ((kind[0] == 'u' && kind[1] != 'p') || kind == "setup")
++			turn = spec[0] == rate_x && spec[1] == rate_y ? 0 : spec[0] == 0 && spec[1] == 0 ? 1 : 2;
++		if (kind == "wshade")
++			turn = -1; // the longest one
++		else if (kind == "bins" || kind[0] == 'w')
++			turn = 0;
++		tasks.push_back({turn, {}, drawn});
++		cmd->extract_pipeline_state(tasks.back().compile);
++		if (drawn)
++			cmd->end_render_pass();
+ 		device->submit_discard(cmd);
+ 	}
++	std::stable_sort(tasks.begin(), tasks.end(), [](const Task &x, const Task &y) { return x.turn < y.turn; });
++	LOGI("Preparing %u variants.\n", unsigned(tasks.size()));
+ 
+-	size_t num_tasks = tasks.size();
+-	size_t target_threads = (std::thread::hardware_concurrency() + 1) / 2;
+-	size_t tasks_per_thread = num_tasks / target_threads;
+-
+-	for (size_t thread_index = 0; thread_index < target_threads; thread_index++)
++	struct Shared { std::vector<Task> tasks; std::atomic<size_t> next{0}, done{0}; std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now(); };
++	auto shared = std::make_shared<Shared>();
++	shared->tasks = std::move(tasks);
++	const size_t threads = std::max<size_t>(1, std::min<size_t>(6, std::thread::hardware_concurrency() / 2));
++	for (size_t i = 0; i < threads; i++)
+ 	{
+-		std::vector<Vulkan::DeferredPipelineCompile> deferred(
+-			tasks.data() + thread_index * tasks_per_thread,
+-			tasks.data() + std::min<size_t>((thread_index + 1) * tasks_per_thread, tasks.size())
+-		);
+-
+-		auto async_task = std::async(std::launch::async, [this, moved_tasks = std::move(deferred)]()
++		compilation_tasks.push_back(std::async(std::launch::async, [this, shared]()
+ 		{
+ 			// Just shuts up warnings.
+ 			Util::register_thread_index(0);
+-			for (auto &task: moved_tasks)
++#ifdef _WIN32
++			struct Gentle
+ 			{
+-				// If we destroy the device before threads are done spinning.
+-				if (!compilation_tasks_active)
+-					break;
+-				Vulkan::CommandBuffer::build_compute_pipeline(
+-						device, task, Vulkan::CommandBuffer::CompileMode::AsyncThread);
++				Gentle() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); }
++				~Gentle() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL); }
++			} gentle;
++#endif
++			for (size_t at; compilation_tasks_active && (at = shared->next++) < shared->tasks.size();)
++			{
++				auto &task = shared->tasks[at];
++				if (task.drawn)
++					Vulkan::CommandBuffer::build_graphics_pipeline(device, task.compile, Vulkan::CommandBuffer::CompileMode::AsyncThread);
++				else
++					Vulkan::CommandBuffer::build_compute_pipeline(device, task.compile, Vulkan::CommandBuffer::CompileMode::AsyncThread);
++				if (++shared->done == shared->tasks.size())
++				{
++					LOGI("Prepared %u variants in %.1f s.\n", unsigned(shared->tasks.size()),
++					     std::chrono::duration<double>(std::chrono::steady_clock::now() - shared->since).count());
++					sr_prepared = true;
++				}
+ 			}
+-		});
+-
+-		compilation_tasks.push_back(std::move(async_task));
++		}));
+ 	}
+ }
+ 
+@@ -790,8 +684,34 @@ bool GSRenderer::init(Vulkan::Device *device_, const GSOptions &options)
+ 	Vulkan::ResourceLayout layout;
+ 	shaders = Shaders<>(*device_, layout, 0);
+ 	blit_quad = device_->request_program(shaders.quad, shaders.blit_circuit);
+-	sample_quad[0] = device_->request_program(shaders.quad, shaders.sample_circuit[0]);
+-	sample_quad[1] = device_->request_program(shaders.quad, shaders.sample_circuit[1]);
++	{
++		// Speed Racer port: dithering per sample; the resources are the ones of the original.
++		const uint32_t *code[2][2] = { { sr_ubershader_00, sr_ubershader_01 }, { sr_ubershader_10, sr_ubershader_11 } };
++		const size_t size[2][2] = { { sizeof(sr_ubershader_00), sizeof(sr_ubershader_01) }, { sizeof(sr_ubershader_10), sizeof(sr_ubershader_11) } };
++		for (int color = 0; color < 2; color++)
++		{
++			for (int depth = 0; depth < 2; depth++)
++			{
++				Vulkan::ResourceLayout own = shaders.ubershader[color][depth]->get_shader(Vulkan::ShaderStage::Compute)->get_layout();
++				// Two more filters, for the larger pictures of texture packs.
++				for (unsigned binding : { BINDING_SAMPLER_FINE_WRAP, BINDING_SAMPLER_FINE_CLAMP })
++				{
++					own.sets[0].sampler_mask |= 1u << binding;
++					own.sets[0].meta[binding].array_size = 1;
++				}
++				shaders.ubershader[color][depth] = device_->request_program(code[color][depth], size[color][depth], &own);
++			}
++		}
++	}
++	{
++		// Speed Racer port: smooth letters and gauges.
++		Vulkan::ResourceLayout own = shaders.triangle_setup->get_shader(Vulkan::ShaderStage::Compute)->get_layout();
++		shaders.triangle_setup = device_->request_program(sr_triangle_setup, sizeof(sr_triangle_setup), &own);
++	}
++	// Speed Racer port: this shader also knows the 4x scanout; its resources are the ones of the original.
++	Vulkan::ResourceLayout sample_layout[2] = { shaders.sample_circuit[0]->get_layout(), shaders.sample_circuit[1]->get_layout() };
++	sample_quad[0] = device_->request_program(shaders.quad, device_->request_shader(sr_sample_circuit_0, sizeof(sr_sample_circuit_0), &sample_layout[0]));
++	sample_quad[1] = device_->request_program(shaders.quad, device_->request_shader(sr_sample_circuit_1, sizeof(sr_sample_circuit_1), &sample_layout[1]));
+ 	weave_quad = device_->request_program(shaders.quad, shaders.weave);
+ 
+ 	flush_submit(0);
+@@ -854,12 +774,15 @@ bool GSRenderer::init(Vulkan::Device *device_, const GSOptions &options)
+ 		if ((device->get_memory_properties().memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0)
+ 		{
+ 			max_image_slab_size = std::max<VkDeviceSize>(
+-					max_image_slab_size, budgets[i].budget_size / 3);
++					max_image_slab_size, budgets[i].budget_size / 5); // (Speed Racer port: a third of a small card is what its new textures need)
+ 			max_allocated_image_memory_per_flush =
+ 					std::max<VkDeviceSize>(max_allocated_image_memory_per_flush, budgets[i].budget_size / 20);
+ 		}
+ 	}
+ 
++	// Speed Racer port: this game never needs more than this, whatever the card has.
++	max_image_slab_size = std::min<VkDeviceSize>(max_image_slab_size, VkDeviceSize(1) << 30);
++
+ 	LOGI("Using image slab size of %llu MiB.\n",
+ 	     static_cast<unsigned long long>(max_image_slab_size / (1024 * 1024)));
+ 	LOGI("Using max allocated image memory per flush of %llu MiB.\n",
+@@ -878,6 +801,16 @@ bool GSRenderer::init(Vulkan::Device *device_, const GSOptions &options)
+ 
+ void GSRenderer::check_flush_stats()
+ {
++	// SR_FLUSH=1: why the work is sent in pieces.
++	static const bool sr_told = std::getenv("SR_FLUSH") != nullptr;
++	if (sr_told && (stats.num_primitives >= MinimumPrimitivesForFlush || stats.num_render_passes >= MinimumRenderPassForFlush || stats.allocated_image_memory >= max_allocated_image_memory_per_flush ||
++	                stats.allocated_scratch_memory >= MaximumAllocatedScratchMemory || stats.num_copies >= MaxPendingCopies || stats.num_palette_updates >= MaxPendingPaletteUploads))
++	{
++		static unsigned n = 0;
++		if (++n % 50 == 0)
++			fprintf(stderr, "[flush] n=%u prims=%u passes=%u image=%u MiB scratch=%u MiB palettes=%u copies=%u\n", n, stats.num_primitives, stats.num_render_passes, unsigned(stats.allocated_image_memory >> 20),
++			        unsigned(stats.allocated_scratch_memory >> 20), stats.num_palette_updates, stats.num_copies);
++	}
+ 	// Make sure that we flush as soon as there is a reasonable amount of work in flight.
+ 	// We also want to keep memory usage under control. We have to garbage collect memory.
+ 
+@@ -1118,6 +1051,15 @@ void GSRenderer::flush_submit(uint64_t value)
+ 	if (!device)
+ 		return;
+ 
++	if (!sr_passes.empty())
++	{
++		static unsigned many = 0;
++		if (sr_passes.size() > 85 && (++many == 3 || many == 120 || many == 121 || many == 400 || many == 401))
++			for (size_t i = 0; i < sr_passes.size(); i++)
++				fprintf(stderr, "[pass %u] %zu %s\n", many, i, sr_passes[i].c_str());
++		sr_passes.clear();
++	}
++
+ 	Vulkan::QueryPoolHandle start_ts, end_ts;
+ 	if (enable_timestamps)
+ 		start_ts = device->write_calibrated_timestamp();
+@@ -1704,6 +1646,8 @@ void GSRenderer::bind_frame_resources(const RenderPass &rp)
+ 	cmd.set_storage_buffer(0, BINDING_CLUT, *buffers.clut);
+ 	cmd.set_sampler(0, BINDING_SAMPLER_NEAREST, Vulkan::StockSampler::NearestWrap);
+ 	cmd.set_sampler(0, BINDING_SAMPLER_LINEAR, Vulkan::StockSampler::LinearWrap);
++	cmd.set_sampler(0, BINDING_SAMPLER_FINE_WRAP, Vulkan::StockSampler::DefaultGeometryFilterWrap);
++	cmd.set_sampler(0, BINDING_SAMPLER_FINE_CLAMP, Vulkan::StockSampler::DefaultGeometryFilterClamp);
+ 
+ 	cmd.set_storage_buffer(0, BINDING_VRAM, *buffers.gpu);
+ 
+@@ -2554,13 +2498,8 @@ void GSRenderer::dispatch_shading(Vulkan::CommandBuffer &cmd, const RenderPass &
+ 
+ 	cmd.enable_subgroup_size_control(true);
+ 
+-	uint32_t minimum_subgroup_size_log2 = inst.sampling_rate_x_log2 + inst.sampling_rate_y_log2;
+-
+ 	// Prefer Wave64 if we can get away with it.
+-	if (device->supports_subgroup_size_log2(true, 6, 6))
+-		cmd.set_subgroup_size_log2(true, 6, 6);
+-	else if (device->supports_subgroup_size_log2(true, minimum_subgroup_size_log2, 6))
+-		cmd.set_subgroup_size_log2(true, minimum_subgroup_size_log2, 6);
++	sr_shading_subgroups(cmd, inst.sampling_rate_x_log2 + inst.sampling_rate_y_log2);
+ 
+ 	uint32_t color_psm = inst.fb.frame.desc.PSM;
+ 	uint32_t depth_psm = inst.fb.z.desc.PSM | ZBUFBits::PSM_MSB;
+@@ -2977,6 +2916,16 @@ void GSRenderer::flush_rendering(const RenderPass &rp, uint32_t instance,
+ 	if (enable_timestamps)
+ 		start_ts = device->write_calibrated_timestamp();
+ 
++	static const bool sr_listed = std::getenv("SR_FLUSH") != nullptr;
++	if (sr_listed)
++	{
++		auto &inst = rp.instances[instance];
++		char line[256];
++		std::snprintf(line, sizeof(line), "%u prims %u tex%s %u states %ux%u+(%u,%u) FB %x %s Z %x rate %u,%u %s", num_primitives, rp.num_textures, (rp.feedback_mode != RenderPass::Feedback::None ? " feedback" : ""), rp.num_states,
++		              inst.coarse_tiles_width << rp.coarse_tile_size_log2, inst.coarse_tiles_height << rp.coarse_tile_size_log2, inst.base_x, inst.base_y, inst.fb.frame.desc.FBP, psm_to_str(inst.fb.frame.desc.PSM),
++		              inst.z_sensitive ? inst.fb.z.desc.ZBP : ~0u, inst.sampling_rate_x_log2, inst.sampling_rate_y_log2, reason_to_str(rp.flush_reason));
++		sr_passes.push_back(line);
++	}
+ 	auto &cmd = *direct_cmd;
+ 	bind_frame_resources_instanced(rp, instance, num_primitives);
+ 	allocate_scratch_buffers_instanced(cmd, rp, instance, num_primitives);
+@@ -3370,6 +3319,8 @@ Vulkan::ImageHandle GSRenderer::pull_image_handle_from_slab(
+ 
+ 	auto res = std::move(pool.back());
+ 	pool.pop_back();
++	uint32_t &idle = samples > 1 ? slab_idle_super[H][W] : slab_idle[levels - 1][H][W];
++	idle = std::min(idle, uint32_t(pool.size()));
+ 	assert(total_image_slab_size >= (sizeof(uint32_t) << (W + H)) * res->get_create_info().layers);
+ 	total_image_slab_size -= (sizeof(uint32_t) << (W + H)) * res->get_create_info().layers;
+ 	return res;
+@@ -3424,6 +3375,38 @@ void GSRenderer::flush_slab_cache()
+ 			w.clear();
+ 
+ 	total_image_slab_size = 0;
++	memset(slab_idle, 0, sizeof(slab_idle));
++	memset(slab_idle_super, 0, sizeof(slab_idle_super));
++}
++
++GSRenderer::Spare GSRenderer::trim_slab_cache(bool drop)
++{
++	Spare spare = {};
++	const auto one = [&](std::vector<Vulkan::ImageHandle> &pool, uint32_t &idle, uint32_t W, uint32_t H) {
++		const uint32_t n = std::min(idle, uint32_t(pool.size()));
++		if (drop && n)
++		{
++			for (uint32_t i = 0; i < n; i++)
++			{
++				const VkDeviceSize size = (sizeof(uint32_t) << (W + H)) * pool[i]->get_create_info().layers;
++				total_image_slab_size -= size;
++				spare.freed += size;
++			}
++			pool.erase(pool.begin(), pool.begin() + n);
++		}
++		idle = uint32_t(pool.size());
++	};
++
++	for (uint32_t l = 0; l < 7; l++)
++		for (uint32_t H = 0; H < 11; H++)
++			for (uint32_t W = 0; W < 11; W++)
++				one(recycled_image_pool[l][H][W], slab_idle[l][H][W], W, H);
++	for (uint32_t H = 0; H < 11; H++)
++		for (uint32_t W = 0; W < 11; W++)
++			one(super_sampled_recycled_image_pool[H][W], slab_idle_super[H][W], W, H);
++
++	spare.kept = total_image_slab_size;
++	return spare;
+ }
+ 
+ void GSRenderer::mark_clut_read(uint32_t clut_instance)
+@@ -4126,6 +4109,323 @@ void GSRenderer::transfer_overlap_barrier()
+ 	stats.num_copy_barriers++;
+ }
+ 
++void GSRenderer::sr_weather_programs()
++{
++	if (sr_weather.write)
++		return;
++	const auto layout = [](uint32_t sampled, uint32_t storage, uint32_t memory, uint32_t push, uint32_t whole = 0) {
++		Vulkan::ResourceLayout l = {};
++		l.sets[0].sampled_image_mask = sampled;
++		l.sets[0].storage_image_mask = storage;
++		l.sets[0].uniform_buffer_mask = 1u << 1;
++		l.sets[0].storage_buffer_mask = memory;
++		l.sets[0].fp_mask = (sampled | storage) & ~whole;
++		for (auto &m : l.sets[0].meta)
++			m.array_size = 1;
++		l.push_constant_size = push;
++		return l;
++	};
++	auto read = layout(0, 0xcu, 1u, 0), shade = layout(0xcu, 0x70u, 0x80u, 0, 0x40u), write = layout(0x3fcu, 0, 1u, 0, 0x80u);
++	auto vert = layout(0x10u, 0, 0, 16, 0x10u), frag = layout(0x8u, 0, 0, 0);
++	frag.sets[0].uniform_buffer_mask = 0;
++	frag.input_mask = 15u;
++	frag.output_mask = 1u;
++	vert.output_mask = 15u;
++	sr_weather.read = device->request_program(sr_weather_read_comp, sizeof(sr_weather_read_comp), &read);
++	sr_weather.shade = device->request_program(sr_weather_shade_comp, sizeof(sr_weather_shade_comp), &shade);
++	sr_weather.write = device->request_program(sr_weather_write_comp, sizeof(sr_weather_write_comp), &write);
++	auto seen = layout(0, 0, 0, 0), drawn = layout(0, 0, 0, 0);
++	drawn.sets[0].uniform_buffer_mask = 0;
++	drawn.input_mask = seen.output_mask = 7u;
++	drawn.output_mask = 3u;
++	sr_weather.glass = device->request_program(device->request_shader(sr_weather_glass_vert, sizeof(sr_weather_glass_vert), &seen),
++	                                           device->request_shader(sr_weather_glass_frag, sizeof(sr_weather_glass_frag), &drawn));
++	sr_weather.rain = device->request_program(device->request_shader(sr_weather_rain_vert, sizeof(sr_weather_rain_vert), &vert),
++	                                          device->request_shader(sr_weather_rain_frag, sizeof(sr_weather_rain_frag), &frag));
++}
++
++bool GSRenderer::sr_weather_init()
++{
++	if (sr_weather.tried)
++		return bool(sr_weather.streaks);
++	sr_weather.tried = true;
++	sr_weather_programs();
++	const auto picture = [&](VkFormat format, VkImageUsageFlags usage, uint32_t levels) {
++		auto info = Vulkan::ImageCreateInfo::immutable_2d_image(1280, 960, format);
++		info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | usage;
++		info.levels = levels;
++		info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
++		return device->create_image(info);
++	};
++	sr_weather.scene = picture(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 7);
++	sr_weather.depth = picture(VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT, 1);
++	sr_weather.light = picture(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 6);
++	sr_weather.grey = picture(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, 1);
++	sr_weather.streaks = picture(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 1);
++	sr_weather.water = picture(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 1);
++	sr_weather.white = picture(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 1);
++	auto roof = Vulkan::ImageCreateInfo::immutable_2d_image(4096, 4096, VK_FORMAT_R32_UINT);
++	roof.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++	roof.initial_layout = VK_IMAGE_LAYOUT_GENERAL; // it stays in this one: written and read all the time
++	roof.layout = Vulkan::ImageLayout::General;
++	sr_weather.roof = device->create_image(roof);
++	Vulkan::BufferCreateInfo heard = {};
++	heard.domain = Vulkan::BufferDomain::CachedHost;
++	heard.size = 16;
++	heard.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
++	heard.misc = Vulkan::BUFFER_MISC_ZERO_INITIALIZE_BIT;
++	sr_weather.heard = device->create_buffer(heard);
++	if (sr_weather.heard)
++		sr_weather_over = static_cast<const float *>(device->map_host_buffer(*sr_weather.heard, Vulkan::MEMORY_ACCESS_READ_BIT));
++	if (!sr_weather.roof || !sr_weather.heard || !sr_weather.scene || !sr_weather.depth || !sr_weather.light || !sr_weather.grey || !sr_weather.water || !sr_weather.white)
++		sr_weather.streaks.reset();
++	return bool(sr_weather.streaks);
++}
++
++void GSRenderer::draw_weather(const WeatherData &data)
++{
++	if (!device || !sr_weather_init())
++		return;
++	ensure_command_buffer(direct_cmd, Vulkan::CommandBuffer::Type::Generic);
++	auto &cmd = *direct_cmd;
++	constexpr auto compute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
++	constexpr auto both = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
++	const auto fresh = [&](const Vulkan::Image &image) {
++		cmd.image_barrier(image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, both, 0, compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
++	};
++	const auto ready = [&](const Vulkan::Image &image) {
++		cmd.image_barrier(image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
++		                  both, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
++	};
++	const auto values = [&] { std::memcpy(cmd.allocate_constant_data(0, 1, offsetof(WeatherData, bead)), &data, offsetof(WeatherData, bead)); };
++	const uint32_t beads = std::min(uint32_t(std::max(data.lens[2], 0.0f)), 1000u);
++	cmd.begin_region("weather");
++	// Tests: SR_RAINTIME=1 tells how long each part takes on the graphics card.
++	static const bool timed = std::getenv("SR_RAINTIME") != nullptr;
++	struct Times { Vulkan::QueryPoolHandle at[5]; int lens = 0; };
++	static std::queue<Times> waiting;
++	Times times;
++	const auto mark = [&](int i) { if (timed) times.at[i] = cmd.write_timestamp(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT); };
++	if (timed)
++	{
++		static double sums[2][4] = {}, mosts[2] = {};
++		static int counts[2] = {};
++		while (!waiting.empty() && waiting.front().at[4]->is_signalled())
++		{
++			double all = 0.0;
++			const int lens = waiting.front().lens;
++			auto &sum = sums[lens];
++			double &most = mosts[lens];
++			int &pictures = counts[lens];
++			for (int i = 0; i < 4; i++)
++			{
++				const double t = device->convert_device_timestamp_delta(waiting.front().at[i]->get_timestamp_ticks(), waiting.front().at[i + 1]->get_timestamp_ticks()) * 1000.0;
++				sum[i] += t;
++				all += t;
++			}
++			most = std::max(most, all);
++			waiting.pop();
++			if (++pictures == 240)
++			{
++				std::fprintf(stderr, "[raintime] read %.3f shade %.3f drops %.3f write %.3f ms, longest %.3f, %s\n", sum[0] / 240, sum[1] / 240, sum[2] / 240, sum[3] / 240, most, lens ? "with the lens" : "without the lens");
++				sum[0] = sum[1] = sum[2] = sum[3] = most = 0.0;
++				pictures = 0;
++			}
++		}
++	}
++	mark(0);
++	cmd.set_specialization_constant_mask(0);
++	cmd.enable_subgroup_size_control(false);
++	cmd.barrier(compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, compute, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
++
++	fresh(*sr_weather.scene);
++	fresh(*sr_weather.depth);
++	cmd.set_program(sr_weather.read);
++	cmd.set_storage_buffer(0, 0, *buffers.gpu);
++	values();
++	cmd.set_storage_texture_level(0, 2, sr_weather.scene->get_view(), 0);
++	cmd.set_storage_texture(0, 3, sr_weather.depth->get_view());
++	cmd.dispatch(160, 120, 1);
++	ready(*sr_weather.depth);
++	cmd.barrier_prepare_generate_mipmap(*sr_weather.scene, VK_IMAGE_LAYOUT_GENERAL, compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
++	cmd.generate_mipmap(*sr_weather.scene);
++	cmd.image_barrier(*sr_weather.scene, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
++	                  VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0, both, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
++
++	mark(1);
++	if (sr_weather.race != data.view[1].right[3])
++	{
++		// Another race: nothing is known yet about what is overhead.
++		sr_weather.race = data.view[1].right[3];
++		cmd.barrier(both, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
++		VkClearValue nothing = {};
++		cmd.clear_image(*sr_weather.roof, nothing);
++		cmd.barrier(VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, compute, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
++	}
++	else // the drops of the picture before still read it
++		cmd.barrier(both, 0, compute, 0);
++	fresh(*sr_weather.light);
++	fresh(*sr_weather.grey);
++	cmd.set_program(sr_weather.shade);
++	values();
++	cmd.set_texture(0, 2, sr_weather.scene->get_view(), Vulkan::StockSampler::TrilinearClamp);
++	cmd.set_texture(0, 3, sr_weather.depth->get_view(), Vulkan::StockSampler::NearestClamp);
++	cmd.set_storage_texture_level(0, 4, sr_weather.light->get_view(), 0);
++	cmd.set_storage_texture(0, 5, sr_weather.grey->get_view());
++	cmd.set_storage_texture(0, 6, sr_weather.roof->get_view());
++	cmd.set_storage_buffer(0, 7, *sr_weather.heard);
++	cmd.dispatch(160, 120, 1);
++	cmd.barrier(compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | compute | VK_PIPELINE_STAGE_2_HOST_BIT,
++	            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_HOST_READ_BIT);
++	if (data.rift[0][0] > 0.003f || data.rift[1][0] > 0.003f || beads || data.lens[3] > 0.004f) // drawn out into lines, or seen through a drop: wider looks at it are wanted
++	{
++		cmd.barrier_prepare_generate_mipmap(*sr_weather.light, VK_IMAGE_LAYOUT_GENERAL, compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
++		cmd.generate_mipmap(*sr_weather.light);
++		cmd.image_barrier(*sr_weather.light, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
++		                  VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0, both, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
++	}
++	else
++		ready(*sr_weather.light);
++	ready(*sr_weather.grey);
++
++	mark(2);
++	cmd.image_barrier(*sr_weather.streaks, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL, both, 0,
++	                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT);
++	Vulkan::RenderPassInfo rp = {};
++	rp.num_color_attachments = 1;
++	rp.color_attachments[0] = &sr_weather.streaks->get_view();
++	rp.clear_attachments = rp.store_attachments = 1u;
++	cmd.begin_render_pass(rp);
++	const bool water = data.state[1] > 0.004f || data.state[2] > 0.02f || data.track[2] > 0.02f;
++	bool metal = data.roads[3] > 0;
++	for (uint32_t i = 0; i < data.place2[3]; i++)
++		metal = metal || data.grind[i][3] > 0.02f;
++	if (water || metal)
++	{
++		cmd.set_opaque_sprite_state();
++		cmd.set_blend_enable(true);
++		cmd.set_blend_factors(VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE);
++		cmd.set_blend_op(VK_BLEND_OP_ADD);
++		cmd.set_primitive_topology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
++		cmd.set_program(sr_weather.rain);
++		for (uint32_t v = 0; v < data.place2[2]; v++)
++		{
++			VkRect2D part = {};
++			part.offset = {int32_t(data.view[v].port[0] * 1280.0f), int32_t(data.view[v].port[1] * 960.0f)};
++			part.extent = {uint32_t((data.view[v].port[2] - data.view[v].port[0]) * 1280.0f), uint32_t((data.view[v].port[3] - data.view[v].port[1]) * 960.0f)};
++			// Near, further and far: the same amount of water in the air, fewer of the far ones since they are finer than a dot.
++			const float *const go = data.view[v].speed;
++			const float rush = std::min(1.0f, std::sqrt(go[0] * go[0] + go[1] * go[1] + go[2] * go[2]) / 85.0f); // into the snow at speed: more of it comes at the eye
++			static const float box[3] = {13.0f, 32.0f, 80.0f}, count[3] = {4200.0f, 14000.0f, 24000.0f}, strong[3] = {0.62f, 0.62f, 0.70f};
++			const auto throws = [&](uint32_t seed, float bright, uint32_t many) {
++				struct { int32_t view; uint32_t seed; float box, strong; } push = {int32_t(v), seed, 1.0f, bright};
++				values();
++				cmd.set_texture(0, 3, sr_weather.depth->get_view(), Vulkan::StockSampler::NearestClamp);
++				cmd.push_constants(&push, 0, sizeof(push));
++				cmd.set_scissor(part);
++				cmd.set_texture(0, 4, sr_weather.roof->get_view(), Vulkan::StockSampler::NearestClamp);
++				cmd.draw(4, many);
++			};
++			const float amount = data.roads[2] * 0.01f;
++			for (uint32_t i = 0; i < data.roads[3] && i < 12; i++)
++				throws(300u + i, 1.0f, uint32_t((160.0f + 1100.0f * data.struckGo[i][3]) * amount));
++			for (uint32_t i = 0; i < data.place2[3]; i++)
++				if (data.grind[i][3] > 0.02f)
++					throws(320u + i, 1.0f, uint32_t((60.0f + 260.0f * data.grind[i][3]) * amount));
++			if (!water)
++				continue;
++			for (int i = 0; i < 3; i++)
++			{
++				struct { int32_t view; uint32_t seed; float box, strong; } push = {int32_t(v), uint32_t(i), box[i], strong[i]};
++				values();
++				cmd.set_texture(0, 3, sr_weather.depth->get_view(), Vulkan::StockSampler::NearestClamp);
++				cmd.push_constants(&push, 0, sizeof(push));
++				cmd.set_scissor(part);
++				cmd.set_texture(0, 4, sr_weather.roof->get_view(), Vulkan::StockSampler::NearestClamp);
++				cmd.draw(4, uint32_t(count[i] * data.state[1] * (data.track[1] > 0.5f ? (i < 2 ? 0.70f + 0.25f * rush : 0.62f - 0.22f * rush) : 1.0f)));
++			}
++			for (uint32_t i = 0; i < data.place2[3]; i++)
++			{
++				if (data.car[i].up[3] < 0.03f)
++					continue;
++				struct { int32_t view; uint32_t seed; float box, strong; } push = {int32_t(v), 100u + i, 1.0f, 0.75f};
++				values();
++				cmd.set_texture(0, 3, sr_weather.depth->get_view(), Vulkan::StockSampler::NearestClamp);
++				cmd.push_constants(&push, 0, sizeof(push));
++				cmd.set_scissor(part);
++				cmd.set_texture(0, 4, sr_weather.roof->get_view(), Vulkan::StockSampler::NearestClamp);
++				cmd.draw(4, data.track[1] > 0.5f ? 2800 : 1800);
++			}
++			for (uint32_t i = 0; i < data.place2[3]; i++)
++			{
++				const float since = data.more[0] - data.hitAt[i][3];
++				if (since < 0.0f || since > 1.0f || data.hitGo[i][3] < 0.03f)
++					continue;
++				struct { int32_t view; uint32_t seed; float box, strong; } push = {int32_t(v), 200u + i, 1.0f, 0.85f};
++				values();
++				cmd.set_texture(0, 3, sr_weather.depth->get_view(), Vulkan::StockSampler::NearestClamp);
++				cmd.push_constants(&push, 0, sizeof(push));
++				cmd.set_scissor(part);
++				cmd.set_texture(0, 4, sr_weather.roof->get_view(), Vulkan::StockSampler::NearestClamp);
++				cmd.draw(4, 700 + uint32_t(2900.0f * data.hitGo[i][3]));
++			}
++		}
++	}
++	cmd.end_render_pass();
++	cmd.image_barrier(*sr_weather.streaks, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
++	                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, compute, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
++
++	// What lies on the lens.
++	for (auto *image : {sr_weather.water.get(), sr_weather.white.get()})
++		cmd.image_barrier(*image, VK_IMAGE_LAYOUT_UNDEFINED, beads ? VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, both, 0,
++		                  beads ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : both, beads ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
++	if (beads)
++	{
++		Vulkan::RenderPassInfo on = {};
++		on.num_color_attachments = 2;
++		on.color_attachments[0] = &sr_weather.water->get_view();
++		on.color_attachments[1] = &sr_weather.white->get_view();
++		on.clear_attachments = on.store_attachments = 3u;
++		cmd.begin_render_pass(on);
++		cmd.set_opaque_sprite_state();
++		cmd.set_blend_enable(true);
++		cmd.set_blend_factors(VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE);
++		cmd.set_blend_op(VK_BLEND_OP_ADD);
++		cmd.set_primitive_topology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
++		cmd.set_program(sr_weather.glass);
++		auto *to = static_cast<float *>(cmd.allocate_constant_data(0, 1, 16 + 1000 * 16));
++		to[0] = data.cloud[3] * data.size[0] / data.size[1];
++		to[1] = to[2] = to[3] = 0.0f;
++		std::memcpy(to + 4, data.bead, beads * 16);
++		cmd.draw(4, beads);
++		cmd.end_render_pass();
++		for (auto *image : {sr_weather.water.get(), sr_weather.white.get()})
++			cmd.image_barrier(*image, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
++			                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, compute, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
++	}
++
++	mark(3);
++	cmd.set_program(sr_weather.write);
++	cmd.set_storage_buffer(0, 0, *buffers.gpu);
++	values();
++	cmd.set_texture(0, 2, sr_weather.scene->get_view(), Vulkan::StockSampler::TrilinearClamp);
++	cmd.set_texture(0, 3, sr_weather.depth->get_view(), Vulkan::StockSampler::NearestClamp);
++	cmd.set_texture(0, 4, sr_weather.light->get_view(), Vulkan::StockSampler::TrilinearClamp);
++	cmd.set_texture(0, 5, sr_weather.grey->get_view(), Vulkan::StockSampler::LinearClamp);
++	cmd.set_texture(0, 6, sr_weather.streaks->get_view(), Vulkan::StockSampler::LinearClamp);
++	cmd.set_texture(0, 7, sr_weather.roof->get_view(), Vulkan::StockSampler::NearestClamp);
++	cmd.set_texture(0, 8, sr_weather.water->get_view(), Vulkan::StockSampler::LinearClamp);
++	cmd.set_texture(0, 9, sr_weather.white->get_view(), Vulkan::StockSampler::LinearClamp);
++	cmd.dispatch(80, 60, 1);
++	cmd.barrier(compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT | both,
++	            VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
++	mark(4);
++	times.lens = beads || data.lens[3] > 0.004f;
++	if (timed)
++		waiting.push(times);
++	cmd.end_region();
++}
++
+ void GSRenderer::sample_crtc_circuit(Vulkan::CommandBuffer &cmd, const Vulkan::Image &img, const DISPFBBits &dispfb,
+                                      const SamplingRect &rect, uint32_t super_samples,
+                                      const Vulkan::Image *promoted)
+@@ -4151,8 +4451,8 @@ void GSRenderer::sample_crtc_circuit(Vulkan::CommandBuffer &cmd, const Vulkan::I
+ 	auto valid_extent = rect.valid_extent;
+ 	if (super_samples > 1)
+ 	{
+-		valid_extent.width *= 2;
+-		valid_extent.height *= 2;
++		valid_extent.width *= super_samples == 17 || super_samples == 9 ? 4 : 2;
++		valid_extent.height *= super_samples == 17 || super_samples == 9 ? 4 : 2;
+ 	}
+ 	cmd.set_scissor({{ 0, 0 }, valid_extent });
+ 
+@@ -4315,6 +4615,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+ 	                             priv.smode2.INT &&
+ 	                             priv.smode1.CMOD != SMODE1Bits::CMOD_PROGRESSIVE;
+ 
++	// Speed Racer port: 1 for the usual 2x picture, 2 when each of the 4x4 samples becomes a pixel.
++	const auto high_log2 = [&]() -> uint32_t {
++		return !high_resolution_scanout ? 0u : (sampling_rate_x_log2 >= 1 && sampling_rate_y_log2 == 2) ? 2u : 1u; };
++	const uint32_t scan_kind = sampling_rate_x_log2 == 2 ? 17u : 9u;
++
+ 	uint32_t super_samples = 1;
+ 	if (high_resolution_scanout)
+ 		super_samples = 1 << (sampling_rate_x_log2 + sampling_rate_y_log2);
+@@ -4645,11 +4950,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+ 		{
+ 			if (high_resolution_scanout)
+ 			{
+-				image_info.width *= 2;
+-				image_info.height *= 2;
++				image_info.width <<= high_log2();
++				image_info.height <<= high_log2();
+ 			}
+ 			circuit1 = device->create_image(image_info);
+-			sample_crtc_circuit(cmd, *circuit1, priv.dispfb1, rect, super_samples, promoted1);
++			sample_crtc_circuit(cmd, *circuit1, priv.dispfb1, rect, high_log2() == 2 ? scan_kind : super_samples, promoted1);
+ 			device->set_name(*circuit1, "Circuit1");
+ 		}
+ 
+@@ -4703,11 +5008,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+ 		{
+ 			if (high_resolution_scanout)
+ 			{
+-				image_info.width *= 2;
+-				image_info.height *= 2;
++				image_info.width <<= high_log2();
++				image_info.height <<= high_log2();
+ 			}
+ 			circuit2 = device->create_image(image_info);
+-			sample_crtc_circuit(cmd, *circuit2, priv.dispfb2, rect, super_samples, promoted2);
++			sample_crtc_circuit(cmd, *circuit2, priv.dispfb2, rect, high_log2() == 2 ? scan_kind : super_samples, promoted2);
+ 			device->set_name(*circuit2, "Circuit2");
+ 		}
+ 
+@@ -4765,8 +5070,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+ 		// Need to do all the CRTC offset math in single sampled domain to avoid lots of confusing cases later.
+ 		if (high_resolution_scanout)
+ 		{
+-			horiz_resolution0 >>= 1;
+-			horiz_resolution1 >>= 1;
++			horiz_resolution0 >>= high_log2();
++			horiz_resolution1 >>= high_log2();
+ 		}
+ 
+ 		uint32_t magh1 = priv.display1.MAGH + 1;
+@@ -4813,8 +5118,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+ 
+ 		if (high_resolution_scanout)
+ 		{
+-			effective_mode_width *= 2;
+-			effective_mode_height *= 2;
++			effective_mode_width <<= high_log2();
++			effective_mode_height <<= high_log2();
+ 		}
+ 
+ 		bool is_raw_circuit1 =
+@@ -4837,8 +5142,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+ 			                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+ 			                  info.dst_stage, info.dst_access);
+ 
+-			result.internal_width = result.image->get_width() >> int(high_resolution_scanout);
+-			result.internal_height = result.image->get_height() >> int(high_resolution_scanout);
++			result.internal_width = result.image->get_width() >> high_log2();
++			result.internal_height = result.image->get_height() >> high_log2();
+ 			result.double_strike = double_strike;
+ 
+ 			flush_submit(0);
+@@ -4848,13 +5153,13 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+ 
+ 	result.internal_width = mode_width;
+ 	result.internal_height = mode_height;
+-	image_info.width = mode_width << int(high_resolution_scanout);
+-	image_info.height = mode_height << int(high_resolution_scanout);
++	image_info.width = mode_width << high_log2();
++	image_info.height = mode_height << high_log2();
+ 
+ 	if (field_aware_rendering)
+ 	{
+ 		// Avoid a one line flicker due to field rendering.
+-		image_info.height--;
++		image_info.height -= 1u << (high_log2() - 1u);
+ 	}
+ 
+ 	auto merged = device->create_image(image_info);
+@@ -4920,13 +5225,14 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+ 
+ 			if (high_resolution_scanout)
+ 			{
+-				vp.x *= 2.0f;
+-				vp.y *= 2.0f;
+-				vp.width *= 2.0f;
+-				vp.height *= 2.0f;
++				const float times = float(1u << high_log2());
++				vp.x *= times;
++				vp.y *= times;
++				vp.width *= times;
++				vp.height *= times;
+ 
+ 				if (field_aware_rendering && !info.phase)
+-					vp.y -= 1.0f;
++					vp.y -= times * 0.5f;
+ 			}
+ 
+ 			cmd.set_viewport(vp);
+@@ -4953,13 +5259,14 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+ 
+ 			if (high_resolution_scanout)
+ 			{
+-				vp.x *= 2.0f;
+-				vp.y *= 2.0f;
+-				vp.width *= 2.0f;
+-				vp.height *= 2.0f;
++				const float times = float(1u << high_log2());
++				vp.x *= times;
++				vp.y *= times;
++				vp.width *= times;
++				vp.height *= times;
+ 
+ 				if (field_aware_rendering && !info.phase)
+-					vp.y -= 1.0f;
++					vp.y -= times * 0.5f;
+ 			}
+ 
+ 			cmd.set_viewport(vp);
+diff --git a/gs/gs_renderer.hpp b/gs/gs_renderer.hpp
+index d9acc50..43c3812 100644
+--- a/gs/gs_renderer.hpp
++++ b/gs/gs_renderer.hpp
+@@ -4,6 +4,7 @@
+ // SPDX-License-Identifier: LGPL-3.0+
+ 
+ #pragma once
++#include "sr_weather_data.hpp"
+ 
+ #include "gs_registers.hpp"
+ #include "muglm/muglm.hpp"
+@@ -316,6 +317,8 @@ public:
+ 	double get_accumulated_timestamps(TimestampType type) const;
+ 	void set_enable_timestamps(bool enable);
+ 
++	// Speed Racer port: weather over what is drawn so far; everything pending must have been flushed.
++	void draw_weather(const struct WeatherData &data);
+ 	void invalidate_super_sampling_state(uint32_t sampling_rate_x_log2, uint32_t sampling_rate_y_log2);
+ 
+ 	SuperSampling get_max_supported_super_sampling() const;
+@@ -541,6 +544,25 @@ private:
+ 	Vulkan::Program *sample_quad[2] = {};
+ 	Vulkan::Program *weave_quad = nullptr;
+ 
++	// Speed Racer port: rain over the finished 3D.
++	struct
++	{
++		Vulkan::Program *read = nullptr, *shade = nullptr, *rain = nullptr, *write = nullptr, *glass = nullptr;
++		Vulkan::ImageHandle scene, depth, light, grey, streaks, roof, water, white;
++		Vulkan::BufferHandle heard;
++		float race = -1.0f;
++		bool tried = false;
++	} sr_weather;
++	void sr_weather_programs();
++	void sr_shading_subgroups(Vulkan::CommandBuffer &cmd, uint32_t minimum_log2) const;
++	bool sr_weather_init();
++	std::atomic<const float *> sr_weather_over{nullptr};
++public:
++	float weather_cover() const { const float *over = sr_weather_over.load(); return over ? *static_cast<const volatile float *>(over) : 0.0f; }
++	std::atomic<bool> sr_prepared{false};       // everything the game uses is ready on the card
++	std::atomic<uint32_t> sr_sampling_log2{0u}; // of the chosen quality, x + 16 * y: prepared first
++private:
++
+ 	void drain_compilation_tasks();
+ 	void drain_compilation_tasks_nonblock();
+ 	void kick_compilation_tasks();
+@@ -561,6 +583,12 @@ private:
+ 	VkDeviceSize max_allocated_image_memory_per_flush = 0;
+ 	VkDeviceSize image_slab_high_water_mark = 0;
+ 	void flush_slab_cache();
++	// Speed Racer port: how few of each size have lain unused since the last look. Those are not needed.
++	uint32_t slab_idle[7][11][11] = {}, slab_idle_super[11][11] = {};
++public:
++	struct Spare { VkDeviceSize kept, freed; };
++	Spare trim_slab_cache(bool drop);
++private:
+ 
+ 	std::vector<uint32_t> vram_copy_write_pages;
+ 	std::vector<uint32_t> sync_vram_shadow_pages;
+diff --git a/gs/shaders/data_buffers.h b/gs/shaders/data_buffers.h
+index 677b6d2..b41f9f7 100644
+--- a/gs/shaders/data_buffers.h
++++ b/gs/shaders/data_buffers.h
+@@ -108,6 +108,8 @@ layout(set = 0, binding = BINDING_STATE_VECTORS, std140) uniform StateVectors
+ #ifdef BINDLESS
+ layout(set = 0, binding = BINDING_SAMPLER_NEAREST) uniform sampler nearest_sampler;
+ layout(set = 0, binding = BINDING_SAMPLER_LINEAR) uniform sampler linear_sampler;
++layout(set = 0, binding = BINDING_SAMPLER_FINE_WRAP) uniform sampler fine_wrap_sampler;
++layout(set = 0, binding = BINDING_SAMPLER_FINE_CLAMP) uniform sampler fine_clamp_sampler;
+ layout(set = DESCRIPTOR_SET_IMAGES, binding = 0) uniform texture2D bindless_textures[];
+ layout(set = DESCRIPTOR_SET_IMAGES, binding = 0) uniform texture2DArray bindless_textures_array[];
+ #endif
+diff --git a/gs/shaders/data_structures.h b/gs/shaders/data_structures.h
+index 62882ab..912bbf9 100644
+--- a/gs/shaders/data_structures.h
++++ b/gs/shaders/data_structures.h
+@@ -106,6 +106,19 @@ struct TexInfo
+ 
+ CONSTEXPR int TEX_INFO_FORCE_SAMPLE_MAPPING = 0x1;
+ CONSTEXPR int TEX_INFO_LONG_TERM_REFERENCE = 0x2;
++CONSTEXPR int TEX_INFO_REPLACEMENT = 0x4;
++CONSTEXPR int TEX_INFO_SCALE_OFFSET = 8;
++// Speed Racer port: where the light that runs over the logo is, 0 when there is none.
++CONSTEXPR int TEX_INFO_SHINE_OFFSET = 24;
++// Speed Racer port: fire that moves. Three bits say which picture it is (engine flame, trail of the tyres, glow, gas);
++// its clock takes the place of the light of the logo and the eight bits below it.
++CONSTEXPR int TEX_INFO_FIRE_OFFSET = 3;
++CONSTEXPR int TEX_INFO_FIRE_CLOCK_OFFSET = 16;
++// Speed Racer port: 1 for the paint of a car, 2 for what is reflected on it, 3 for the glow over the whole picture (two bits).
++CONSTEXPR int TEX_INFO_PAINT_OFFSET = 6;
++// Speed Racer port: the picture is twice as wide as it should be. Its right half is for surfaces that show it mirrored: what is
++// written on the paint of a car reads right on both of its sides, though they share one place of the picture.
++CONSTEXPR int TEX_INFO_TWO_FACES = 0x8000;
+ 
+ CONSTEXPR int PGS_FB_SWIZZLE_WIDTH_LOG2 = 3;
+ CONSTEXPR int PGS_FB_SWIZZLE_HEIGHT_LOG2 = 3;
+@@ -251,6 +264,10 @@ CONSTEXPR int TEX_MAX_MIP_LEVEL_BITS = 3;
+ CONSTEXPR int TEX_PER_SAMPLE_BIT = 1 << 24;
+ CONSTEXPR int TEX_SAMPLE_MAPPING_BIT = 1 << 25;
+ CONSTEXPR int TEX_SAMPLE_RESOLVED_BIT = 1 << 26;
++// Speed Racer port: a flat picture (letters, gauges, faces) that blends between its dots when enlarged.
++CONSTEXPR int TEX_SMOOTH_FLAT_BIT = 1 << 27;
++// Speed Racer port: the bar of a gauge, cut off at the level it shows: its outline is made round.
++CONSTEXPR int TEX_ROUND_CUT_BIT = 1 << 28;
+ /////
+ 
+ // PrimitiveAttribute::tex2
+@@ -390,6 +407,9 @@ CONSTEXPR int AFAIL_RGB_ONLY = 3;
+ #define BINDING_SINGLE_SAMPLE_HEURISTIC 20
+ #define BINDING_OPAQUE_FBMASKS 21
+ #define BINDING_PHASE_LUT 22
++// Speed Racer port: filters for the larger pictures of texture packs.
++#define BINDING_SAMPLER_FINE_WRAP 23
++#define BINDING_SAMPLER_FINE_CLAMP 24
+ 
+ #define DESCRIPTOR_SET_IMAGES 1
+ #define DESCRIPTOR_SET_WORKGROUP_LIST 2
+diff --git a/gs/shaders/sample_circuit.frag b/gs/shaders/sample_circuit.frag
+index f8acb20..9aaacc6 100644
+--- a/gs/shaders/sample_circuit.frag
++++ b/gs/shaders/sample_circuit.frag
+@@ -40,6 +40,10 @@ layout(push_constant) uniform Registers
+ layout(constant_id = 0) const int PSM = 0;
+ layout(constant_id = 1) const uint VRAM_MASK = 4 * 1024 * 1024 - 1;
+ layout(constant_id = 2) const uint SUPER_SAMPLES = 1;
++// Speed Racer port: with a 4x4 ordered grid every sample can be a pixel of its own.
++const uint SCANOUT_4X = 17;
++// With 8 samples on a 4x4 checkerboard half of these pixels are known; the others are filled in between, along the outlines.
++const uint SCANOUT_CHECK = 9;
+ 
+ const bool is_tex_16bit = PSM == PSMCT16 || PSM == PSMCT16S || PSM == PSMZ16 || PSM == PSMZ16S;
+ 
+@@ -95,11 +99,56 @@ bool super_sample_is_valid(uint addr)
+ }
+ #endif
+ 
++uvec2 place(ivec2 sub)
++{
++    return uvec2(sub >> 2) * uvec2(1u, registers.phase_stride) + uvec2(registers.dbx, registers.dby + registers.phase);
++}
++
++// One of the known pixels of the checkerboard.
++vec4 known(ivec2 sub)
++{
++    sub = max(sub, ivec2(0));
++#if PROMOTED
++    uvec2 at = place(sub);
++    const uint BASE = 1;
++#else
++    uvec2 coord = place(sub);
++    uint at = swizzle_PS2(coord.x, coord.y, registers.fbp * PGS_BLOCKS_PER_PAGE, registers.fbw, PSM, VRAM_MASK);
++    const uint BASE = 2;
++#endif
++    if (!super_sample_is_valid(at))
++        return sample_vram(at, 0);
++    return sample_vram(at, BASE + uint((sub.y & 1) | (sub.x & 2) | ((sub.y & 2) << 1)));
++}
++
++vec4 checkerboard(ivec2 sub)
++{
++    if (((sub.x ^ sub.y) & 1) == 0)
++        return known(sub);
++    vec4 l = known(sub - ivec2(1, 0)), r = known(sub + ivec2(1, 0)), u = known(sub - ivec2(0, 1)), d = known(sub + ivec2(0, 1));
++    if (sub.x == 0)
++        l = r;
++    if (sub.y == 0)
++        u = d;
++    vec3 across = abs(l.rgb - r.rgb), down = abs(u.rgb - d.rgb);
++    float a = dot(across, across) + 1e-5, b = dot(down, down) + 1e-5;
++    a *= a;
++    b *= b;
++    return mix((u + d) * 0.5, (l + r) * 0.5, b / (a + b));
++}
++
+ void main()
+ {
++    if (SUPER_SAMPLES == SCANOUT_CHECK)
++    {
++        FragColor = checkerboard(ivec2(gl_FragCoord.xy));
++        return;
++    }
+     uvec2 super_sampled_coord = uvec2(gl_FragCoord.xy);
+     uvec2 single_sampled_coord;
+-    if (SUPER_SAMPLES >= 4)
++    if (SUPER_SAMPLES == SCANOUT_4X)
++        single_sampled_coord = super_sampled_coord >> 2;
++    else if (SUPER_SAMPLES >= 4)
+         single_sampled_coord = super_sampled_coord >> 1;
+     else
+         single_sampled_coord = super_sampled_coord;
+@@ -121,6 +170,16 @@ void main()
+         // SUPER_SAMPLES == 2 forces 1 path.
+         FragColor = sample_vram(addr, 0);
+     }
++    else if (SUPER_SAMPLES == SCANOUT_4X)
++    {
++        if (super_sample_is_valid(addr))
++        {
++            uvec2 high = (super_sampled_coord >> 1) & 1u, low = super_sampled_coord & 1u;
++            FragColor = sample_vram(addr, BASE_SSAA_LAYER + high.x * 8u + high.y * 4u + low.x * 2u + low.y);
++        }
++        else
++            FragColor = sample_vram(addr, 0);
++    }
+     else if (SUPER_SAMPLES >= 4)
+     {
+         if (super_sample_is_valid(addr))
+diff --git a/gs/shaders/triangle_setup.comp b/gs/shaders/triangle_setup.comp
+index 4cb4248..a7e15f3 100644
+--- a/gs/shaders/triangle_setup.comp
++++ b/gs/shaders/triangle_setup.comp
+@@ -665,7 +665,10 @@ void main_inner(uint index)
+ 
+         // If we only deviate by one sub-texel, interpolation will very likely never hit that upper value.
+         // Since we snap down to the minimum value either way.
+-        if (half_texel_offset && no_effective_interpolation)
++        // Speed Racer port: with more samples than pixels the points in between are drawn too, so letters and
++        // gauges keep their smoothing. Images the game drew itself (one layer per sample) stay as upstream.
++        bool keep_linear = SAMPLING_RATE_Y_LOG2 != 0 && (primitive_attr.data[index].tex & TEX_SMOOTH_FLAT_BIT) != 0;
++        if (half_texel_offset && no_effective_interpolation && !keep_linear)
+             primitive_attr.data[index].tex &= ~TEX_SAMPLER_MAG_LINEAR_BIT;
+     }
+ 
+@@ -843,6 +846,10 @@ void main_inner(uint index)
+             if (!line)
+                 primitive_attr.data[index].state |= 1u << STATE_BIT_SNAP_ATTRIBUTE;
+ 
++            // Speed Racer port: letters and gauges that blend between their dots keep every sample.
++            if (SUPER_SAMPLED_TEXTURES)
++                return;
++
+             // Need to clamp in case primitive Z overflows. In that case, we get saturation.
+             uint single_sampled_bucket_index = min(255u, za >> z_shift);
+             uint bucket_index_hi = single_sampled_bucket_index / 32u;
+diff --git a/gs/shaders/ubershader.comp b/gs/shaders/ubershader.comp
+index 33be934..af953df 100644
+--- a/gs/shaders/ubershader.comp
++++ b/gs/shaders/ubershader.comp
+@@ -879,7 +879,19 @@ ShadeResultEarly shade_early(uint primitive_index)
+ 	if (SUPER_SAMPLE && res.request.coverage != 0)
+ 	{
+ 		uint snap_state = prim_state & (SNAP_RASTER_BIT | SNAP_ATTR_BIT);
+-		if (snap_state == SNAP_ATTR_BIT)
++		if ((snap_state & SNAP_ATTR_BIT) != 0 && (primitive_attr.data[primitive_index].tex & TEX_SMOOTH_FLAT_BIT) != 0)
++		{
++			// Speed Racer port: a flat picture that may blend between its dots. The samples of a pixel stand
++			// around its middle, and never go past the first and last pixel: neighbours in the same texture
++			// stay out of sight.
++			const int SPAN = SAMPLING_RATE_DIM * 2;
++			ivec2 middle = clamp(tile.fb_pixel * 2 - (SAMPLING_RATE_DIM - 1), ivec2(prim.bb.xy) * SPAN, ivec2(prim.bb.zw) * SPAN);
++			vec2 bary = evaluate_barycentric_ij(prim.b, prim.c, prim.inv_area,
++				prim.error_i, prim.error_j, middle, SAMPLING_RATE_DIM_LOG2 + 1);
++			i = bary.x;
++			j = bary.y;
++		}
++		else if (snap_state == SNAP_ATTR_BIT)
+ 		{
+ 			// Classic MSAA.
+ 			vec2 bary = evaluate_barycentric_ij(prim.b, prim.c, prim.inv_area,
+@@ -1257,6 +1269,389 @@ vec4 sample_texture(uint tex_word, uint filtering, vec2 uv, float q, bool perspe
+ 	return color;
+ }
+ 
++// Speed Racer port: the bars of the gauges carry a level in their alpha and are cut off where it is reached.
++// Which dots are in is decided for each dot of the picture; the outline between them is then drawn round.
++vec4 sample_round_cut(uint tex_word, vec2 uv, uint aref)
++{
++	uint tex_index = bitfieldExtract(tex_word, TEX_TEXTURE_INDEX_OFFSET, TEX_TEXTURE_INDEX_BITS);
++	TexInfo tex_info = texture_info.data[tex_index];
++	ivec2 dim = textureSize(sampler2D(bindless_textures[tex_index], nearest_sampler), 0);
++	vec2 pos = (uv * tex_info.sizes.zw + tex_info.bias) * vec2(dim) - 0.5;
++	vec2 base = floor(pos), f = pos - base, g = 1.0 - f;
++	vec4 wx = vec4(g.x * g.x * g.x, 4.0 + 3.0 * f.x * f.x * (f.x - 2.0), 4.0 + 3.0 * g.x * g.x * (g.x - 2.0), f.x * f.x * f.x) / 6.0;
++	vec4 wy = vec4(g.y * g.y * g.y, 4.0 + 3.0 * f.y * f.y * (f.y - 2.0), 4.0 + 3.0 * g.y * g.y * (g.y - 2.0), f.y * f.y * f.y) / 6.0;
++	float inside = 0.0, near = 0.0;
++	vec4 wide = vec4(0.0), close = vec4(0.0);
++	for (int y = 0; y < 4; y++)
++	{
++		for (int x = 0; x < 4; x++)
++		{
++			ivec2 at = clamp(ivec2(base) + ivec2(x - 1, y - 1), ivec2(0), dim - 1);
++			vec4 c = texelFetch(sampler2D(bindless_textures[tex_index], nearest_sampler), at, 0);
++			if (c.a * 255.0 > float(aref) + 0.5)
++			{
++				float w = wx[x] * wy[y];
++				inside += w;
++				wide += c * w;
++				float b = max(0.0, 1.0 - abs(float(x - 1) - f.x)) * max(0.0, 1.0 - abs(float(y - 1) - f.y));
++				near += b;
++				close += c * b;
++			}
++		}
++	}
++	if (inside < 0.5)
++		return vec4(0.0);
++	vec4 color = near > 0.01 ? close / near : wide / inside;
++	color = roundEven(color * 255.0);
++	color.a = max(color.a, min(255.0, float(aref) + 1.0));
++	return color;
++}
++
++// Speed Racer port: pictures from a pack are many times larger than the originals. Where they are drawn smaller than
++// they are, the matching smaller copy is read, with as many looks along a slanted surface as it needs.
++// Returns false where the picture is drawn at its size or larger: the usual way is right there.
++bool sample_fine(uint tex_word, uint primitive_index, vec2 uv, vec3 step1, vec3 step2, float q, bool perspective, out vec4 color)
++{
++	uint tex_index = bitfieldExtract(tex_word, TEX_TEXTURE_INDEX_OFFSET, TEX_TEXTURE_INDEX_BITS);
++	TexInfo tex_info = texture_info.data[tex_index];
++	if ((tex_info.flags & TEX_INFO_REPLACEMENT) == 0 || tex_info.arrayed != 0)
++		return false;
++
++	PrimitiveSetup prim = primitive_setup.data[primitive_index];
++	float stride = float(1 << (PGS_RASTER_SUBSAMPLE_BITS - SAMPLING_RATE_DIM_LOG2)) * prim.inv_area;
++	vec3 dx = (step1 * float(prim.b.x) + step2 * float(prim.c.x)) * stride;
++	vec3 dy = (step1 * float(prim.b.y) + step2 * float(prim.c.y)) * stride;
++	vec2 gx = dx.xy, gy = dy.xy;
++	if (perspective)
++	{
++		gx = (gx - uv * dx.z) / q;
++		gy = (gy - uv * dy.z) / q;
++	}
++	vec2 texels = perspective ? tex_info.sizes.xy : vec2(1.0);
++	vec2 to_unit = texels * tex_info.sizes.zw;
++	gx *= to_unit;
++	gy *= to_unit;
++	vec2 dim = vec2(textureSize(sampler2D(bindless_textures[tex_index], nearest_sampler), 0));
++	if ((tex_info.flags & TEX_INFO_TWO_FACES) != 0)
++	{
++		float half_ = gx.x * gy.y < gx.y * gy.x ? 1.0 : 0.0; // seen mirrored
++		vec2 at = uv * to_unit;
++		at.x = (fract(at.x) + half_) * 0.5;
++		gx.x *= 0.5;
++		gy.x *= 0.5;
++		if (max(dot(gx * dim, gx * dim), dot(gy * dim, gy * dim)) > 1e12)
++			gx = gy = vec2(0.0);
++		color = roundEven(255.0 * textureGrad(sampler2D(bindless_textures[tex_index], fine_wrap_sampler), at, gx * 0.75, gy * 0.75));
++		return true;
++	}
++	float across = max(dot(gx * dim, gx * dim), dot(gy * dim, gy * dim));
++	if (!(across > 1.0) || across > 1e12)
++		return false;
++
++	bool clamp_s = (tex_word & TEX_SAMPLER_CLAMP_S_BIT) != 0;
++	bool clamp_t = (tex_word & TEX_SAMPLER_CLAMP_T_BIT) != 0;
++	vec2 at = uv * texels;
++	bool whole = clamp_s && clamp_t && all(lessThanEqual(tex_info.region.xy, vec2(0.0))) &&
++		all(greaterThanEqual(tex_info.region.zw, tex_info.sizes.xy - 1.0));
++	if (!whole)
++	{
++		if (clamp_s)
++			at.x = texture_clamp(at.x, tex_info.region.xz, 0.0);
++		if (clamp_t)
++			at.y = texture_clamp(at.y, tex_info.region.yw, 0.0);
++	}
++	at = at * tex_info.sizes.zw + tex_info.bias;
++	const float KEEP = 0.75; // a touch sharper than the plain rule
++	if (whole)
++		color = textureGrad(sampler2D(bindless_textures[tex_index], fine_clamp_sampler), at, gx * KEEP, gy * KEEP);
++	else
++		color = textureGrad(sampler2D(bindless_textures[tex_index], fine_wrap_sampler), at, gx * KEEP, gy * KEEP);
++	color = roundEven(255.0 * color);
++	return true;
++}
++
++// Speed Racer port: the backgrounds of the modern menus, drawn afresh for every picture: "now" is the clock in seconds.
++float sr_hash(float n) { return fract(sin(n * 12.9898) * 43758.5453); }
++float sr_hash2(vec2 n) { return fract(sin(dot(n, vec2(12.9898, 78.233))) * 43758.5453); }
++// Dots of a printed comic. p: place in dots; big: radius 0..0.5; fine: dots per sample
++float dot_ = 1.0; // how wide a dot of the picture is for its height
++float sr_dots(vec2 p, float big, float fine)
++{
++	p = mat2(0.866, 0.5, -0.5, 0.866) * p;
++	vec2 c = fract(p) - 0.5;
++	return big <= 0.02 ? 0.0 : clamp((big - length(c)) / max(fine, 1e-4) + 0.5, 0.0, 1.0);
++}
++// q: place in heights of the screen, x to the right; the leaning lines follow x + LEAN * y
++const float SR_LEAN = 0.297;
++vec3 sr_track(vec2 q, float one, vec3 tint, float now, float age)
++{
++	float s = q.x + SR_LEAN * q.y, y = q.y;
++	vec3 deep = tint * 0.10 + vec3(0.006, 0.008, 0.014);
++	float level = mix(0.62, 1.0, smoothstep(0.0, 0.45, y)) * mix(1.0, 0.10, smoothstep(0.46, 1.0, y));
++	level *= mix(1.0, 0.72, smoothstep(0.55, 1.05, q.x));
++	vec3 c = mix(deep, tint, level);
++	// sheets of light at three depths
++	for (int n = 0; n < 3; n++)
++	{
++		float depth = float(n), period = 0.50 - 0.12 * depth, speed = 0.020 + 0.022 * depth;
++		float u = (s + now * speed + depth * 0.37) / period, cell = floor(u), f = fract(u);
++		float width = 0.35 + 0.45 * sr_hash(cell + 31.0 * depth), soft = one / period;
++		float sheet = clamp(f / soft, 0.0, 1.0) * clamp((width - f) / width, 0.0, 1.0);
++		sheet *= sheet * (0.35 + 0.65 * sr_hash(cell * 1.7 + 5.0 + depth));
++		float side = sr_hash(cell * 2.3 + 11.0 * depth) < 0.45 ? -0.42 : 0.26;
++		c = side < 0.0 ? c * (1.0 + side * sheet) : c + (tint * 0.55 + 0.05) * side * sheet * mix(1.0, 0.35, smoothstep(0.5, 1.0, y));
++	}
++	// streaks rushing by
++	for (int n = 0; n < 7; n++)
++	{
++		float k = float(n), turn = now * (0.30 + 0.09 * sr_hash(k + 3.0)) + sr_hash(k * 7.1), lap = floor(turn);
++		float at = 1.25 - 2.1 * fract(turn), row = 0.10 + 0.82 * sr_hash(k * 3.3 + lap * 1.9), long_ = 0.20 + 0.45 * sr_hash(k + lap * 0.7);
++		float thin = 0.0011 + 0.0022 * sr_hash(k * 5.7 + lap), along = (q.x - at) / long_;
++		float glow = along > 0.0 && along < 1.0 ? (1.0 - along) * (1.0 - along) * smoothstep(0.0, 0.03, along) : 0.0;
++		float dist = abs(y - row);
++		c += (tint * 0.8 + 0.28) * glow * (0.75 * clamp((thin - dist) / one + 0.5, 0.0, 1.0) + 0.22 * exp(-dist * 90.0));
++	}
++	// a floor that shines a little
++	float floor_ = smoothstep(0.70, 0.715, y);
++	c += tint * 0.16 * floor_ * exp(-(y - 0.70) * 14.0);
++	float big = 0.46 * clamp(1.0 - length((q - vec2(0.93, 0.0)) * vec2(0.9, 1.0)) / 0.62, 0.0, 1.0);
++	c += (tint * 0.45 + 0.06) * 0.55 * sr_dots(vec2(q.x * dot_, q.y) * 46.0, big, one * 46.0);
++	return c * mix(0.0, 1.0, smoothstep(0.0, 0.45, age));
++}
++// The light side: rays that turn slowly, a shine passing by and dots towards an edge. near_edge: distance to it
++vec3 sr_paper(vec2 q, vec2 heart_at, float near_edge, float one, float now)
++{
++	vec2 heart = q - heart_at;
++	float far = length(heart), turn = atan(heart.y, heart.x) / 6.2831853 + now * 0.0035;
++	float ray = abs(fract(turn * 26.0) - 0.5) * 2.0, soft = one * 26.0 / max(far * 6.28, 1e-3) * 2.0 + 0.02;
++	float rays = smoothstep(0.5 - soft, 0.5 + soft, ray) * smoothstep(0.03, 0.42, far);
++	vec3 c = vec3(0.965, 0.970, 0.982) - 0.075 * smoothstep(0.1, 1.0, far) * vec3(1.0, 0.98, 0.94);
++	c -= 0.050 * rays;
++	float shine = (q.x + SR_LEAN * q.y - 1.6 * fract(now * 0.11) * 1.6 + 0.35) / 0.16;
++	c += 0.045 * exp(-shine * shine);
++	c -= vec3(0.105, 0.10, 0.09) * sr_dots(vec2(q.x * dot_, q.y) * 46.0, 0.42 * clamp(1.0 - near_edge / 0.23, 0.0, 1.0) * smoothstep(0.25, 1.0, q.y), one * 46.0);
++	return c;
++}
++// The border: a white line, a line of the screen's colour, then the panel. a: how much of the panel's side covers the place
++vec4 sr_border(vec3 inside, float edge, float one, vec3 tint)
++{
++	vec3 c = mix(vec3(1.0), inside, clamp((edge - 0.0130) / one + 0.5, 0.0, 1.0));
++	c = mix(c, tint, clamp((edge - 0.0130) / one + 0.5, 0.0, 1.0) * clamp((0.0205 - edge) / one + 0.5, 0.0, 1.0));
++	return vec4(c, clamp(edge / one + 0.5, 0.0, 1.0));
++}
++float sr_shadow(float edge) { return 0.42 * exp(min(edge, 0.0) * 34.0); }
++vec4 sr_side(vec2 q, float one, vec3 tint, float now, float age)
++{
++	float enter = 1.0 - clamp(age / 0.42, 0.0, 1.0);
++	q.x += 0.95 * enter * enter * enter; // comes in from the left
++	float edge = (0.875 - SR_LEAN * q.y - q.x) / sqrt(1.0 + SR_LEAN * SR_LEAN); // distance to the leaning edge
++	vec4 b = sr_border(sr_paper(q, vec2(0.362, 0.44), edge, one, now), edge, one, tint);
++	return vec4(b.rgb * b.a, mix(sr_shadow(edge), 1.0, b.a));
++}
++// The first screen: paper on the left and the track on the right, meeting behind the white stripe of the picture
++vec3 sr_first(vec2 q, float one, vec3 tint, float now, float age)
++{
++	float edge = (1.160 - 0.302 * q.y - q.x) / 1.045;
++	vec3 paper = sr_paper(q, vec2(0.50, 0.42), 9.0, one, now);
++	paper -= vec3(0.115, 0.11, 0.10) * sr_dots(vec2(q.x * dot_, q.y) * 46.0, 0.44 * clamp(1.0 - length(q * vec2(0.8, 1.0)) / 0.55, 0.0, 1.0), one * 46.0);
++	paper = mix(paper, paper * vec3(1.0, 0.93, 0.93), 0.35 * exp(-abs(q.y - 0.82) * 5.0));
++	if (q.x < 0.002) // the floor of the picture goes on, on a wider screen
++		paper = mix(paper, vec3(1.0), clamp((q.y - 0.7898 + 0.1496 * q.x) / one + 0.5, 0.0, 1.0));
++	return mix(sr_track(q - vec2(0.42, 0.0), one, tint, now, 9.0), paper, clamp(edge / one + 0.5, 0.0, 1.0));
++}
++// The screens with a row of choices: the track all over, with a sheet of paper in the corner or along the top
++vec3 sr_desk(vec2 q, float one, vec3 tint, float now, float whole)
++{
++	float dot0 = dot_;
++	dot_ /= 0.72;
++	vec3 c = sr_track(q * vec2(0.72, 1.0) + vec2(0.05, 0.02), one, tint, now, 9.0);
++	dot_ = dot0;
++	float under = whole > 0.5 ? 0.33 - 0.075 * q.x - q.y : 0.300 - 0.055 * q.x - q.y;
++	float edge = whole > 0.5 ? under : min(under, (0.80 - SR_LEAN * q.y - q.x) / sqrt(1.0 + SR_LEAN * SR_LEAN));
++	vec4 b = sr_border(sr_paper(q, vec2(0.30, 0.16), 9.0, one, now), edge, one, tint);
++	return mix(c * (1.0 - sr_shadow(edge)), b.rgb, b.a);
++}
++
++// Speed Racer port: pieces of the modern menus. A replacement of 16x1 dots is not a picture but the measures of a
++// shape, worked out here for the place where it is drawn: the slant and the corners are the same at any length.
++// Dot 1: slant of the left and right ends, corner, line around it (200 = the height). Dot 2: stripes, chevron.
++// Speed Racer port: noise that repeats after "period" steps, so that the clock can start again unseen.
++float sr_noise(vec2 x, ivec2 period)
++{
++	ivec2 a = ivec2(floor(x));
++	vec2 f = x - vec2(a);
++	f = f * f * (3.0 - 2.0 * f);
++	vec4 h;
++	for (int n = 0; n < 4; n++)
++	{
++		ivec2 p = a + ivec2(n & 1, n >> 1);
++		p -= period * ivec2(floor(vec2(p) / vec2(period)));
++		uint k = uint(p.x) * 0x9e3779b1u ^ uint(p.y) * 0x85ebca77u;
++		k = (k ^ (k >> 15)) * 0x2c1b3c6du;
++		h[n] = float((k ^ (k >> 13)) & 0xffffu) / 65535.0;
++	}
++	return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
++}
++
++// The fire of the engines and of the tyres moves: the place where its picture is read is dragged along by noise.
++// Only the picture moves; what is drawn, and where, is the game's. Gives back how bright it is at this moment.
++float sr_fire(uint tex_word, inout vec2 uv, bool perspective)
++{
++	uint tex_index = bitfieldExtract(tex_word, TEX_TEXTURE_INDEX_OFFSET, TEX_TEXTURE_INDEX_BITS);
++	int flags = texture_info.data[tex_index].flags, kind = bitfieldExtract(flags, TEX_INFO_FIRE_OFFSET, 3);
++	if ((flags & TEX_INFO_REPLACEMENT) == 0 || kind == 0)
++		return 1.0;
++	float at = float(bitfieldExtract(uint(flags), TEX_INFO_FIRE_CLOCK_OFFSET, 15)) / 32767.0, gain;
++	vec2 size = texture_info.data[tex_index].sizes.zw, t = perspective ? uv : uv * size;
++	if (kind == 1)
++	{
++		// from the nozzle, on the right, to the tail
++		float along = 1.0 - t.x;
++		if (along < -0.01 || along > 1.01)
++			return 1.0;
++		float a = sr_noise(vec2(along * 4.0 - at * 104.0, t.y * 2.0), ivec2(104, 64)), b = sr_noise(vec2(along * 11.0 - at * 264.0, t.y * 6.0 + 20.0), ivec2(264, 64));
++		float beat = sr_noise(vec2(at * 112.0, 40.5), ivec2(112, 64));
++		float longer = 0.90 + 0.20 * beat + 0.035 * sin(6.2831853 * 86.0 * at);
++		float loose = smoothstep(0.05, 0.75, along);
++		t.y = clamp(t.y + ((a - 0.5) * 0.24 + (b - 0.5) * 0.10) * loose, 0.004, 0.996);
++		t.x = clamp(1.0 - along / longer + (b - 0.5) * 0.09 * loose, 0.001, 0.999);
++		gain = 0.84 + 0.20 * beat + 0.34 * (b - 0.35) * loose;
++	}
++	else if (kind == 2)
++	{
++		// three strips, one below the other, each standing on its lower edge: water, fire, dust
++		vec2 strip = t.y < 0.339 ? vec2(0.0635, 0.3350) : t.y < 0.676 ? vec2(0.3430, 0.6710) : vec2(0.6810, 0.9985);
++		float high = (strip.y - t.y) / (strip.y - strip.x);
++		if (high < 0.0 || high > 1.0)
++			return 1.0;
++		float still = t.y < 0.676 ? 1.0 : 0.5;
++		float a = sr_noise(vec2(t.x * 8.0, at * 40.0), ivec2(8, 40)), b = sr_noise(vec2(t.x * 22.0, high * 2.5 - at * 88.0), ivec2(22, 88));
++		float taller = 1.0 + still * (0.55 * (a - 0.5) + 0.20 * (b - 0.5));
++		t.y = clamp(strip.y - high / taller * (strip.y - strip.x), strip.x, strip.y);
++		t.x += still * high * ((b - 0.5) * 0.050 + (a - 0.5) * 0.040);
++		gain = t.y > 0.339 && t.y < 0.676 ? 0.90 + 0.30 * (b - 0.3) : 1.0;
++	}
++	else if (kind == 3)
++		gain = 0.84 + 0.32 * sr_noise(vec2(at * 104.0, 12.5), ivec2(104, 64));
++	else
++	{
++		// around the tube, and along it
++		float a = sr_noise(vec2(t.y * 5.0 - at * 120.0, floor(t.x) + 3.5), ivec2(120, 64)), b = sr_noise(vec2(t.x * 7.0, t.y * 4.0 - at * 176.0), ivec2(7, 176));
++		t.x += (a - 0.5) * 0.22 + (b - 0.5) * 0.05;
++		t.y -= at * 24.0;
++		gain = 0.55 + 0.90 * b;
++	}
++	uv = perspective ? t : t / size;
++	return gain;
++}
++
++vec4 sr_shine(uint tex_word, vec2 uv, bool perspective, vec4 c)
++{
++	uint tex_index = bitfieldExtract(tex_word, TEX_TEXTURE_INDEX_OFFSET, TEX_TEXTURE_INDEX_BITS);
++	if (bitfieldExtract(texture_info.data[tex_index].flags, TEX_INFO_FIRE_OFFSET, 3) != 0)
++		return c;
++	int at = bitfieldExtract(texture_info.data[tex_index].flags, TEX_INFO_SHINE_OFFSET, 7);
++	if (at == 0)
++		return c;
++	vec2 t = perspective ? uv : uv * texture_info.data[tex_index].sizes.zw;
++	float far = t.x + 0.30 * t.y - (float(at) / 127.0 * 1.7 - 0.2), solid = clamp(c.a / 128.0, 0.0, 1.0);
++	float light = 0.80 * exp(-far * far * 420.0) + 0.35 * exp(-(far + 0.13) * (far + 0.13) * 2600.0);
++	return vec4(roundEven(mix(c.rgb, vec3(255.0), light * solid * solid * solid)), c.a);
++}
++bool draw_shape(uint tex_word, uint primitive_index, vec2 uv, vec3 step1, vec3 step2, float q, bool perspective, vec4 color, out vec4 result)
++{
++	uint tex_index = bitfieldExtract(tex_word, TEX_TEXTURE_INDEX_OFFSET, TEX_TEXTURE_INDEX_BITS);
++	TexInfo tex_info = texture_info.data[tex_index];
++	if ((tex_info.flags & TEX_INFO_REPLACEMENT) == 0 || tex_info.arrayed != 0)
++		return false;
++	if (textureSize(sampler2D(bindless_textures[tex_index], nearest_sampler), 0) != ivec2(16, 1))
++		return false;
++
++	PrimitiveSetup prim = primitive_setup.data[primitive_index];
++	float stride = float(1 << (PGS_RASTER_SUBSAMPLE_BITS - SAMPLING_RATE_DIM_LOG2)) * prim.inv_area;
++	vec3 dx = (step1 * float(prim.b.x) + step2 * float(prim.c.x)) * stride;
++	vec3 dy = (step1 * float(prim.b.y) + step2 * float(prim.c.y)) * stride;
++	vec2 gx = dx.xy, gy = dy.xy;
++	if (perspective)
++	{
++		gx = (gx - uv * dx.z) / q;
++		gy = (gy - uv * dy.z) / q;
++	}
++	vec2 to_unit = perspective ? vec2(1.0) : tex_info.sizes.zw;
++	vec2 t = clamp(uv * to_unit, vec2(0.0), vec2(1.0)); // bias: form of a dot, width of the panel
++
++	gx *= to_unit;
++	gy *= to_unit;
++	vec2 size = 1.0 / max(vec2(length(vec2(gx.x, gy.x)), length(vec2(gx.y, gy.y))), vec2(1e-5));
++	float kind = round(255.0 * texelFetch(sampler2D(bindless_textures[tex_index], nearest_sampler), ivec2(0, 0), 0).b);
++	if (kind > 1.5)
++	{
++		vec2 q = vec2((tex_info.region.z + tex_info.region.w * t.x) * size.x / (size.y * tex_info.region.w * tex_info.bias.y), t.y);
++		dot_ = tex_info.bias.x;
++		vec3 tint = min(color.rgb / 128.0, vec3(1.0));
++		float one = 1.0 / size.y, now = tex_info.region.x, age = tex_info.region.y;
++		vec4 made = vec4(0.0, 0.0, 0.0, 1.0);
++		if (kind < 2.5)
++			made.rgb = sr_track(q, one, tint, now, age);
++		else if (kind < 3.5)
++			made = sr_side(q, one, tint, now, age);
++		else if (kind < 4.5)
++			made.rgb = sr_first(q, one, tint, now, age);
++		else
++			made.rgb = sr_desk(q, one, tint, now, kind - 5.0);
++		made.rgb += (sr_hash2(q * 917.0 + fract(tex_info.region.x)) - 0.5) / 255.0; // keeps the gradients free of steps
++		result = roundEven(vec4(255.0 * clamp(made.rgb, 0.0, 1.0), clamp(made.a, 0.0, 1.0) * min(color.a, 128.0)));
++		return true;
++	}
++	vec4 m1 = texelFetch(sampler2D(bindless_textures[tex_index], nearest_sampler), ivec2(1, 0), 0) * (255.0 / 200.0);
++	vec4 m2 = texelFetch(sampler2D(bindless_textures[tex_index], nearest_sampler), ivec2(2, 0), 0);
++	size.x /= tex_info.bias.y;
++	float h = size.y, up = 1.0 - t.y, x = t.x * size.x;
++	float left = (x - m1.x * h * up) / sqrt(1.0 + m1.x * m1.x);
++	float right = (size.x - m1.y * h * t.y - x) / sqrt(1.0 + m1.y * m1.y);
++	vec2 e = vec2(min(left, right), min(t.y, up) * h);
++	float r = m1.z * h, d = min(e.x, e.y);
++	if (e.x < r && e.y < r)
++		d = r - length(vec2(r) - e);
++	if (m2.g > 0.0) // two corners cut
++		d = min(d, (min(x + t.y * h, size.x - x + up * h) - m2.g * h) * 0.7071);
++	float cover = clamp(d + 0.5, 0.0, 1.0);
++
++	vec3 c = min(color.rgb / 128.0, vec3(1.0));
++	float high = max(c.r, max(c.g, c.b)), low = min(c.r, min(c.g, c.b));
++	float line = m1.w * h, rim = clamp(line + 0.5 - d, 0.0, 1.0);
++	vec3 body;
++	float glow;
++	if (high < 0.32) // dark glass
++	{
++		body = c * mix(0.75, 1.75, up * up);
++		glow = mix(0.10, 0.42, up);
++	}
++	else if (low > 0.7) // light
++	{
++		body = c * mix(0.88, 1.0, up);
++		glow = 1.0;
++	}
++	else // the colour of the screen
++	{
++		body = c * mix(0.76, 1.08, up);
++		glow = mix(0.12, 0.55, up);
++		if (m2.r > 0.0)
++		{
++			// racing stripes, leaning like the end they follow
++			for (int n = 0; n < 2; n++)
++			{
++				float from = (0.10 + 0.16 * float(n)) * h, wide = (0.09 - 0.03 * float(n)) * h;
++				body += c * m2.r * 0.55 * clamp(right - from + 0.5, 0.0, 1.0) * clamp(from + wide - right + 0.5, 0.0, 1.0) * mix(0.35, 1.0, up);
++			}
++		}
++	}
++	result.rgb = 255.0 * min(mix(body, vec3(1.0), rim * glow), vec3(1.0));
++	result.a = min(color.a * cover, 255.0);
++	result = roundEven(result);
++	return true;
++}
++
+ vec4 compute_combined_color(
+ 		uint primitive_index,
+ 		uint tex, uint combiner_mode, bool perspective)
+@@ -1302,9 +1697,49 @@ vec4 compute_combined_color(
+ 		uv = spvNClamp(uv, vec2(-2047.0), vec2(2047.0));
+ 
+ 		uint tex2 = primitive_attr.data[primitive_index].tex2;
+-		vec4 sampled = sample_texture(tex, tex2, uv, stq.z, perspective);
+-		switch (mode)
++		vec4 sampled;
++		bool drawn = draw_shape(tex, primitive_index, uv, stqf1.xyz, stqf2.xyz, stq.z, perspective, color, sampled);
++		float fire = drawn ? 1.0 : sr_fire(tex, uv, perspective);
++		if (drawn)
++			;
++		else if ((tex & TEX_ROUND_CUT_BIT) != 0 && !perspective)
++			sampled = sample_round_cut(tex, uv, bitfieldExtract(primitive_attr.data[primitive_index].alpha, ALPHA_AREF_OFFSET, ALPHA_AREF_BITS));
++		else if (!sample_fine(tex, primitive_index, uv, stqf1.xyz, stqf2.xyz, stq.z, perspective, sampled))
++			sampled = sample_texture(tex, tex2, uv, stq.z, perspective);
++		if (!drawn)
++			sampled = sr_shine(tex, uv, perspective, sampled);
++		if (fire != 1.0)
++			sampled.rgb = roundEven(clamp(sampled.rgb * fire, vec3(0.0), vec3(255.0)));
++		uint paint_index = bitfieldExtract(tex, TEX_TEXTURE_INDEX_OFFSET, TEX_TEXTURE_INDEX_BITS);
++		int paint = drawn || (paint_index & (1u << (TEX_TEXTURE_INDEX_BITS - 1))) != 0u ? 0 : int(bitfieldExtract(uint(texture_info.data[paint_index].flags), TEX_INFO_PAINT_OFFSET, 2));
++		if (paint == 3)
++		{
++			// Speed Racer port: the glow of what is bright was yellow and laid stains on white cars and on white ground.
++			sampled.rgb = roundEven(mix(vec3(dot(sampled.rgb, vec3(0.299, 0.587, 0.114))), sampled.rgb, 0.22) * 0.62);
++		}
++		else if (paint != 0)
+ 		{
++			// Speed Racer port: the lamps of a track are yellow, red or green, and gave their colour to the cars. Here they only
++			// give light: white paint is white and yellow paint is yellow on every track, and the side in the shade is not put out.
++			vec3 by = vec3(0.299, 0.587, 0.114);
++			float strong = max(color.r, max(color.g, color.b)), light = mix(dot(color.rgb, by), strong, 0.5);
++			float now = paint == 2 ? light : light < 128.0 ? 154.0 - (128.0 - light) * 0.80 : 154.0 + (light - 128.0) * 0.30;
++			color.rgb = floor(mix(vec3(now), color.rgb * (now / max(light, 1.0)), 0.10) + 0.5);
++			if (paint == 1)
++			{
++				// And its colours are full ones; what has none stays without.
++				float l = dot(sampled.rgb, by), most = max(sampled.r, max(sampled.g, sampled.b)), least = min(sampled.r, min(sampled.g, sampled.b));
++				float own = smoothstep(0.10, 0.35, (most - least) / max(most, 1.0));
++				sampled.rgb = roundEven(clamp(mix(vec3(l), sampled.rgb, mix(0.55, 1.22, own)), vec3(0.0), vec3(255.0)));
++			}
++			if (paint == 2)
++				sampled.rgb = roundEven(mix(vec3(dot(sampled.rgb, by)), sampled.rgb, 0.35));
++		}
++		switch (drawn ? 99u : mode)
++		{
++		case 99u:
++			combined_color = sampled;
++			break;
+ 		case COMBINER_DECAL:
+ 			combined_color = sampled;
+ 			if (!tcc)
+@@ -1558,10 +1993,10 @@ void shade_resolve(uint primitive_index, uint state_index, uint tex)
+ 		if (dithering)
+ 		{
+ 			// The dither format is 3-bit ints, 4 bits with padding, 4x4 matrix coordinates
+-			// We want same dither strength for every super-sample,
+-			// otherwise the super-sample blur will cancel out the dither when rendering to 16-bit.
+-			int pos_x = (tile.fb_pixel.x >> SAMPLING_RATE_DIM_LOG2) & 3;
+-			int pos_y = (tile.fb_pixel.y >> SAMPLING_RATE_DIM_LOG2) & 3;
++			// Speed Racer port: every sample takes its own place in the pattern (upstream repeats it for a
++			// whole pixel). Joined on the way to the screen, the samples give back the colours 16 bits lack.
++			int pos_x = tile.fb_pixel.x & 3;
++			int pos_y = tile.fb_pixel.y & 3;
+ 			int bit_index = ((pos_y * 4 + pos_x) * 4) & 31;
+ 			int dimx = pos_y < 2 ? int(state.dimx.x) : int(state.dimx.y);
+ 			blended_color.rgb += float(bitfieldExtract(dimx, bit_index, 3));

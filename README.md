@@ -1,0 +1,105 @@
+# Speed Racer - PC Port
+
+**A fan-made native PC port, by StormeRedd, of *Speed Racer: The Videogame* (PlayStation 2, 2008).** The game runs as a Windows program: no emulator to install, only your own disc image.
+
+[Leia em português](README.pt-BR.md)
+
+![Racing at full speed](docs/barrier.jpg)
+
+> **Fan project, not official.** Not connected to Speed Racer Enterprises, Warner Bros. or Sidhe Interactive.
+> **Nothing of the original game is in this repository**: no disc image, no game code, no textures, no music. You need your own copy of the game (American version, SLUS-21812).
+
+## Features
+
+### Picture
+- Up to **120 FPS** (60 or 120), ultrawide included
+- High internal resolution, drawn by the graphics card (Vulkan 1.3)
+- Support for **HD texture packs**, on or off at any time
+- New boost flames, speed barrier effects, reflections and lights
+- Full screen, borderless window or window
+
+| HD textures | Combat |
+|---|---|
+| ![HD textures](docs/hd-textures.jpg) | ![Combat](docs/car-fu.jpg) |
+
+### Weather
+- **Rain, thunderstorms, snow, fog, night, clouds and sun**, chosen by you or drawn for each race
+- Wet tracks, spray, and drops or flakes on the camera
+- It can change in the middle of a race
+
+### Race
+- Optional **improved handling**: stronger brakes, less grip on a wet track, collisions with more weight
+- The original handling is still there, untouched
+- New crash and rain sounds, with a volume bar for each kind of sound
+
+### Menus
+- **All menus and the race display redesigned**, with the original look one option away
+- **7 languages**: English, Portuguese, French, Dutch, German, Italian and Spanish
+- Xbox and PlayStation controllers and keyboard, recognized at once, with the right button pictures
+- Settings during the game (F1)
+- A launcher that measures your PC and picks the settings for it
+
+| Rain | Menus |
+|---|---|
+| ![Rain](docs/rain.jpg) | ![Menus](docs/menus.jpg) |
+
+### Your car
+- Paint **any of the 25 cars**: body, stripes, finish, number and drawings, on both sides
+- Save three favourites and use them online or alone
+
+### Online
+- **Up to 8 players**, each at their own PC; bots fill the empty places
+- **Quick race, Survival** (the last car standing wins) and **Championship** (four races, the points add up)
+- Room list, private rooms, friends, invites, messages and a world ranking
+- Text and **voice chat**, with mute; the owner of the room can remove a player
+- Everybody sees the same weather and each other's paint
+
+| Customize your car | Online |
+|---|---|
+| ![Customize](docs/customize.jpg) | ![Online menu](docs/online.jpg) |
+
+![Online race](docs/online-race.jpg)
+
+*Names, points and player numbers in the pictures are examples.*
+
+## Status
+
+- Tested on Windows 11 with an RTX 5070. Other cards are little tested, and one AMD card (RX 6600) had a crash at start that is still being looked into.
+- This is a hobby project: expect bugs.
+
+## What is in here
+
+| Folder | What it is |
+|---|---|
+| `game/` | The port's own code: online, weather, physics, menus, paint, sound, input, settings |
+| `launcher/` | The launcher (C#, WPF) |
+| `gpu/` | The bridge to paraLLEl-GS, HD textures, reflections and car paint |
+| `patches/` | The changes made to PS2Recomp and paraLLEl-GS |
+| `config/` | The recompiler's configuration for SLUS-21812 |
+| `tools/` | Scripts that translate the vector unit programs from your own disc |
+
+Left out on purpose: everything made from the game itself (the translated game code, HD textures, menu pictures, voices and music) and the online server.
+
+## Building
+
+There is no one-click build, and what is left out above has to be made from your own disc. In short, for people used to C++:
+
+1. Get [PS2Recomp](https://github.com/ran-j/PS2Recomp) at commit `d21b8ac6cdb50e76e9f5417619cc07d5b4b4dac9`, apply `patches/ps2recomp.patch` and copy `game/` over it.
+2. Get [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) at commit `e687f142dfdbe5ce43539528a45496023f74fa2d`, apply `patches/parallel-gs.patch`, and put `gpu/` beside it as `srgpu/`.
+3. Take the program out of your disc, run the recompiler with `config/speed-racer.toml` and the scripts in `tools/`.
+4. Build with Visual Studio 2022 (C++), CMake and Ninja. The launcher builds with `launcher/compilar.ps1` and needs a picture of yours at `launcher/imagens/logo.png`.
+
+## Credits
+
+Port by **StormeRedd**, built on the work of others:
+
+- [PS2Recomp](https://github.com/ran-j/PS2Recomp) (GPL v3)
+- [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) (LGPL v3) and Granite (MIT)
+- raylib, GLFW and SDL (zlib), FFmpeg (LGPL), stb_image (public domain / MIT)
+- AMD FidelityFX FSR 1 (MIT), FXAA by Timothy Lottes (NVIDIA)
+
+Speed Racer is a trademark of Speed Racer Enterprises. The game was made by Sidhe Interactive and published by Warner Bros. in 2008. The pictures above are only there to show the project.
+
+## License
+
+The code is under the [GPL v3](LICENSE). The files in `gpu/` and `patches/parallel-gs.patch` follow the LGPL v3 of paraLLEl-GS.
