@@ -1,17 +1,31 @@
-# Speed Racer - Port para PC
+<h1 align="center">🏁 Speed Racer - Port para PC</h1>
 
-**Port nativo para PC, feito por StormeRedd, de *Speed Racer: The Videogame* (PlayStation 2, 2008).** O jogo roda como um programa do Windows: não precisa instalar emulador, só ter a ISO do seu próprio disco.
+<p align="center">
+  <b>O jogo de PlayStation 2 de 2008, rodando nativo no PC.</b><br>
+  Feito por <b>StormeRedd</b>, um fã da série Speed Racer, para outros fãs.
+</p>
 
-[Read in English](README.md)
+<p align="center">
+  120 FPS &nbsp;•&nbsp; Clima dinâmico &nbsp;•&nbsp; Menus novos &nbsp;•&nbsp; Pinte seu carro &nbsp;•&nbsp; Online para 8 jogadores
+</p>
+
+<p align="center"><a href="README.md">Read in English</a></p>
 
 ![Correndo em alta velocidade](docs/barrier.jpg)
 
-> **Projeto de fã, não oficial.** Sem ligação com a Speed Racer Enterprises, a Warner Bros. ou a Sidhe Interactive.
-> **Não há nada do jogo original aqui**: nem ISO, nem código do jogo, nem texturas, nem músicas. Você precisa ter o seu próprio jogo (versão americana, SLUS-21812).
+## ❤️ Feito por fã
 
-## O que tem
+Este port é uma homenagem à série **Speed Racer**, para ver o jogo correndo nos PCs de hoje.
 
-### Imagem
+- **É de graça e não gera dinheiro.** Nada aqui é vendido.
+- **Não é oficial.** Não tem ligação com a Speed Racer Enterprises, a Warner Bros. ou a Sidhe Interactive, as empresas por trás da série e do jogo.
+- **Não há nada do jogo original aqui**: nem ISO, nem código do jogo, nem texturas, nem músicas. Você precisa ter o seu próprio jogo (versão americana, SLUS-21812).
+
+O jogo roda como um programa do Windows. Não precisa instalar emulador, só escolher a ISO do seu próprio disco.
+
+## ✨ O que tem
+
+### 🔥 Imagem
 - Até **120 FPS** (60 ou 120), também em monitor ultrawide
 - Resolução interna alta, desenhada pela placa de vídeo (Vulkan 1.3)
 - Aceita **pacotes de texturas em HD**, que você liga e desliga quando quiser
@@ -22,17 +36,17 @@
 |---|---|
 | ![Texturas em HD](docs/hd-textures.jpg) | ![Combate](docs/car-fu.jpg) |
 
-### Clima
+### 🌧️ Clima
 - **Chuva, tempestade, neve, neblina, noite, nublado e sol**, escolhidos por você ou sorteados em cada corrida
 - Pista molhada, respingos, e gotas ou flocos na câmera
 - Pode mudar no meio da corrida
 
-### Corrida
+### 💥 Corrida
 - **Física melhorada**, opcional: freio mais forte, menos aderência na chuva e batidas com mais peso
 - A física original continua lá, sem mudança
 - Sons novos de batida e de chuva, com uma barra de volume para cada tipo de som
 
-### Menus
+### 🎮 Menus
 - **Todos os menus e o painel da corrida refeitos**, e o visual original continua a uma opção de distância
 - **7 idiomas**: português, inglês, francês, holandês, alemão, italiano e espanhol
 - Controles de Xbox e PlayStation e teclado, reconhecidos na hora, com o desenho certo de cada botão
@@ -43,11 +57,11 @@
 |---|---|
 | ![Chuva](docs/rain.jpg) | ![Menus](docs/menus.jpg) |
 
-### Seu carro
+### 🎨 Seu carro
 - Pinte **qualquer um dos 25 carros**: cor, faixas, acabamento, número e desenhos, dos dois lados
 - Guarde três favoritos e use no online ou jogando sozinho
 
-### Online
+### 🌍 Online
 - **Até 8 jogadores**, cada um no seu PC; os lugares vazios ficam com bots
 - **Corrida rápida, Sobrevivência** (o último carro inteiro vence) e **Campeonato** (quatro corridas, os pontos somam)
 - Lista de salas, salas com senha, amigos, convites, mensagens e rank mundial

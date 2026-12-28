@@ -1,17 +1,31 @@
-# Speed Racer - PC Port
+<h1 align="center">🏁 Speed Racer - PC Port</h1>
 
-**A fan-made native PC port, by StormeRedd, of *Speed Racer: The Videogame* (PlayStation 2, 2008).** The game runs as a Windows program: no emulator to install, only your own disc image.
+<p align="center">
+  <b>The 2008 PlayStation 2 game, running natively on PC.</b><br>
+  Made by <b>StormeRedd</b>, a fan of the Speed Racer series, for other fans.
+</p>
 
-[Leia em português](README.pt-BR.md)
+<p align="center">
+  120 FPS &nbsp;•&nbsp; Dynamic weather &nbsp;•&nbsp; New menus &nbsp;•&nbsp; Paint your car &nbsp;•&nbsp; Online for 8 players
+</p>
+
+<p align="center"><a href="README.pt-BR.md">Leia em português</a></p>
 
 ![Racing at full speed](docs/barrier.jpg)
 
-> **Fan project, not official.** Not connected to Speed Racer Enterprises, Warner Bros. or Sidhe Interactive.
-> **Nothing of the original game is in this repository**: no disc image, no game code, no textures, no music. You need your own copy of the game (American version, SLUS-21812).
+## ❤️ Made by a fan
 
-## Features
+This port is a tribute to the **Speed Racer** series, made to see the game run on today's PCs.
 
-### Picture
+- **It is free and makes no money.** Nothing here is sold.
+- **It is not official.** It has no connection to Speed Racer Enterprises, Warner Bros. or Sidhe Interactive, the companies behind the series and the game.
+- **Nothing of the original game is in this repository**: no disc image, no game code, no textures, no music. You need your own copy (American version, SLUS-21812).
+
+The game runs as a Windows program. There is no emulator to install, only your own disc image to choose.
+
+## ✨ Features
+
+### 🔥 Picture
 - Up to **120 FPS** (60 or 120), ultrawide included
 - High internal resolution, drawn by the graphics card (Vulkan 1.3)
 - Support for **HD texture packs**, on or off at any time
@@ -22,17 +36,17 @@
 |---|---|
 | ![HD textures](docs/hd-textures.jpg) | ![Combat](docs/car-fu.jpg) |
 
-### Weather
+### 🌧️ Weather
 - **Rain, thunderstorms, snow, fog, night, clouds and sun**, chosen by you or drawn for each race
 - Wet tracks, spray, and drops or flakes on the camera
 - It can change in the middle of a race
 
-### Race
+### 💥 Race
 - Optional **improved handling**: stronger brakes, less grip on a wet track, collisions with more weight
 - The original handling is still there, untouched
 - New crash and rain sounds, with a volume bar for each kind of sound
 
-### Menus
+### 🎮 Menus
 - **All menus and the race display redesigned**, with the original look one option away
 - **7 languages**: English, Portuguese, French, Dutch, German, Italian and Spanish
 - Xbox and PlayStation controllers and keyboard, recognized at once, with the right button pictures
@@ -43,11 +57,11 @@
 |---|---|
 | ![Rain](docs/rain.jpg) | ![Menus](docs/menus.jpg) |
 
-### Your car
+### 🎨 Your car
 - Paint **any of the 25 cars**: body, stripes, finish, number and drawings, on both sides
 - Save three favourites and use them online or alone
 
-### Online
+### 🌍 Online
 - **Up to 8 players**, each at their own PC; bots fill the empty places
 - **Quick race, Survival** (the last car standing wins) and **Championship** (four races, the points add up)
 - Room list, private rooms, friends, invites, messages and a world ranking
