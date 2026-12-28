@@ -9,7 +9,7 @@
   120 FPS &nbsp;•&nbsp; Dynamic weather &nbsp;•&nbsp; New menus &nbsp;•&nbsp; Paint your car &nbsp;•&nbsp; Online for 8 players
 </p>
 
-<p align="center"><b><a href="https://github.com/StormeRedd/speed-racer-pc-port/releases/latest">⬇️ Download for Windows</a></b> &nbsp;•&nbsp; <a href="README.pt-BR.md">Leia em português</a></p>
+<p align="center"><b><a href="https://github.com/StormeRedd/speed-racer-pc-port/releases/latest">⬇️ Download for Windows</a></b> &nbsp;•&nbsp; <b><a href="https://discord.gg/kWzFeQhVzG">💬 Join the Discord</a></b> &nbsp;•&nbsp; <a href="README.pt-BR.md">Leia em português</a></p>
 
 ![Racing at full speed](docs/barrier.jpg)
 
