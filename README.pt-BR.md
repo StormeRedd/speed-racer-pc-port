@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  120 FPS &nbsp;•&nbsp; Clima dinâmico &nbsp;•&nbsp; Menus novos &nbsp;•&nbsp; Pinte seu carro &nbsp;•&nbsp; Online para 8 jogadores
+  120 FPS &nbsp;•&nbsp; Clima dinâmico &nbsp;•&nbsp; Menus novos &nbsp;•&nbsp; 25 carros V2 &nbsp;•&nbsp; Pinte seu carro &nbsp;•&nbsp; Online para 8 jogadores
 </p>
 
 <p align="center"><b><a href="https://github.com/StormeRedd/speed-racer-pc-port/releases/latest">⬇️ Baixar para Windows</a></b> &nbsp;•&nbsp; <a href="README.md">Read in English</a></p>
@@ -33,7 +33,7 @@ O programa é o código do próprio jogo convertido para PC; todo o resto vem do
 |---|---|
 | 60 ou 120 FPS, resolução alta, ultrawide | Menus novos (usa os originais) |
 | Chuva, neve, noite e neblina | Online |
-| Física melhorada e sons novos | Pintura dos carros |
+| Física melhorada e sons novos | Carros V2 e pintura dos carros |
 | Um jogador e tela dividida | Texturas em HD |
 
 ## ✨ O que tem
@@ -70,6 +70,14 @@ O programa é o código do próprio jogo convertido para PC; todo o resto vem do
 |---|---|
 | ![Chuva](docs/rain.jpg) | ![Menus](docs/menus.jpg) |
 
+### 🏎️ Carros V2 (novidade da 3.1)
+- Uma **V2 futurista de cada um dos 25 carros**, escolhida ao lado do original; o original continua lá
+- LEDs, rodas acesas, luz embaixo do carro, fogo no turbo e rastros de luz no freio e no turbo
+- Cada V2 tem piloto, volante e sons próprios
+- Funciona sozinho, em tela dividida e no online, onde todos veem
+
+![Carros V2](docs/v2-cars.jpg)
+
 ### 🎨 Seu carro
 - Pinte **qualquer um dos 25 carros**: cor, faixas, acabamento, número e desenhos, dos dois lados
 - Guarde três favoritos e use no online ou jogando sozinho
@@ -98,14 +106,14 @@ O programa é o código do próprio jogo convertido para PC; todo o resto vem do
 
 | Pasta | O que é |
 |---|---|
-| `game/` | O código do port: online, clima, física, menus, pintura, som, controles e ajustes |
+| `game/` | O código do port: online, clima, física, menus, carros V2, pintura, som, controles e ajustes |
 | `launcher/` | O launcher (C#, WPF) |
 | `gpu/` | A ligação com o paraLLEl-GS, texturas em HD, reflexos e pintura dos carros |
 | `patches/` | As mudanças feitas no PS2Recomp e no paraLLEl-GS |
 | `config/` | A configuração do recompilador para o SLUS-21812 |
 | `tools/` | Scripts que traduzem os programas da unidade vetorial a partir do seu disco |
 
-Ficou de fora, de propósito, tudo que é feito a partir do próprio jogo (código traduzido, texturas em HD, imagens dos menus, vozes e músicas) e o servidor do online.
+Ficou de fora, de propósito, tudo que é feito a partir do próprio jogo (código traduzido, texturas em HD, imagens dos menus, modelos e pintura dos carros, vozes e músicas) e o servidor do online.
 
 ## Como compilar
 

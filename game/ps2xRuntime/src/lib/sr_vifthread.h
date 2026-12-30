@@ -33,7 +33,7 @@ namespace srvif
     void post(Job &&job);
     void sync(const char *why);      // waits until everything posted is done
     void vsync(const GSRegisters &regs, uint32_t field);
-    std::vector<uint8_t> buffer();   // an empty one that keeps its memory
+    std::vector<uint8_t> buffer(size_t wanted = 0); // an empty one with room for that much; 0: a small one
     void recycle(std::vector<uint8_t> &&buffer);
 
     // Follows a VIF1 stream without doing it, to know where its interrupts are served.

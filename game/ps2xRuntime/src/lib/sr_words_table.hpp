@@ -945,5 +945,12 @@ static const char *const kTable[][7] = {
     {"S\xC3\xB3 voc\xC3\xAA e o rel\xC3\xB3gio", "Just you and the clock", "Toi seul contre le chrono", "Alleen jij en de klok", "Nur du und die Uhr", "Solo tu e il cronometro", "Solo t\xC3\xBA y el reloj"},
     {"Anterior", "Previous", "Pr\xC3\xA9" "c\xC3\xA9" "dent", "Vorige", "Zur\xC3\xBC" "ck", "Precedente", "Anterior"},
     {"Pr\xC3\xB3ximo", "Next", "Suivant", "Volgende", "N\xC3\xA4" "chster", "Successivo", "Siguiente"},
+    {"Vers\xC3\xB5" "es", "Versions", "Versions", "Versies", "Versionen", "Versioni", "Versiones"},
+    {"VERS\xC3\x95" "ES", "VERSIONS", "VERSIONS", "VERSIES", "VERSIONEN", "VERSIONI", "VERSIONES"},
+    {"{0}: escolha com qual carro voc\xC3\xAA corre", "{0}: choose which car you race with", "{0} : choisis la voiture avec laquelle tu cours", "{0}: kies met welke auto je racet", "{0}: W\xC3\xA4hle, mit welchem Auto du f\xC3\xA4hrst", "{0}: scegli con quale auto corri", "{0}: elige con qu\xC3\xA9 coche corres"},
+    {"O carro do jogo", "The car of the game", "La voiture du jeu", "De auto uit het spel", "Das Auto aus dem Spiel", "L'auto del gioco", "El coche del juego"},
+    {"Futurista, com LEDs", "Futuristic, with LEDs", "Futuriste, avec des LED", "Futuristisch, met leds", "Futuristisch, mit LEDs", "Futuristica, con LED", "Futurista, con LED"},
+    {"Em uso", "In use", "Utilis\xC3\xA9" "e", "In gebruik", "In Benutzung", "In uso", "En uso"},
+    {"Por enquanto s\xC3\xB3 o Mach 6 tem a vers\xC3\xA3o V2", "For now only the Mach 6 has the V2 version", "Pour l'instant, seule la Mach 6 a la version V2", "Voorlopig heeft alleen de Mach 6 de V2-versie", "Bisher hat nur der Mach 6 die V2-Version", "Per ora solo la Mach 6 ha la versione V2", "Por ahora solo el Mach 6 tiene la versi\xC3\xB3n V2"},
 };
 static const char *const kReady[] = {"Bora!", "Espera a\xC3\xAD", "Boa corrida", "Mais uma?", "Bora correr?", "J\xC3\xA1 vou!", "Agora n\xC3\xA3o d\xC3\xA1", "Boa corrida!"};

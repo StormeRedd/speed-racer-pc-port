@@ -50,13 +50,13 @@
     float button(float x, float y, const std::string &t, Key k, char side = 'l', Color color = kDark)
     {
         const std::string kind = device(); const bool keys = kind == "teclado", xbox = kind == "xbox", round = !keys && (k == Ok || k == Back || k == Square || k == Start);
-        static const int inputs[Keys] = {srcfg::Up, srcfg::Down, srcfg::Left, srcfg::Right, srcfg::Cross, srcfg::Triangle, srcfg::Square, srcfg::Start, srcfg::L1, srcfg::L2, srcfg::R1};
+        static const int inputs[Keys] = {srcfg::Up, srcfg::Down, srcfg::Left, srcfg::Right, srcfg::Cross, srcfg::Triangle, srcfg::Square, srcfg::Start, srcfg::L1, srcfg::L2, srcfg::R1, srcfg::R1};
         std::string name;
-        if (keys) name = k == Ok ? "Enter" : k == Back ? "Esc" : k == Start ? "R" : k == L1 ? "T" : keyName(srcfg::get().keys[inputs[k]]);
-        else if (!round) name = k == L1 ? (xbox ? "LB" : "L1") : k == L2 ? (xbox ? "LT" : "L2") : k == R1 ? (xbox ? "RB" : "R1") : "?";
+        if (keys) name = k == Ok ? "Enter" : k == Back ? "Esc" : k == Start ? "R" : k == L1 ? "T" : k == Version && versionKeyFree() ? "V" : keyName(srcfg::get().keys[inputs[k]]);
+        else if (!round) name = k == L1 ? (xbox ? "LB" : "L1") : k == L2 ? (xbox ? "LT" : "L2") : k == R1 || k == Version ? (xbox ? "RB" : "R1") : "?";
         const float cap = 17, nw = round ? 36.0f : keys ? keyWide(name, 34) : 50.0f, w = srpaint::width(t, cap) + 58.0f + nw;
         if (side == 'r') x -= w;
         plate(x, y, w, 46, color); text(x + 26, y + 14, t, cap);
-        if (round) roundkey(x + w - 32, y + 23, 18, xbox, k); else if (keys) keycap(x + w - nw - 13, y + 6, nw, 34, name); else padcap(x + w - nw - 14, y + 7, nw, 32, name, k != R1);
+        if (round) roundkey(x + w - 32, y + 23, 18, xbox, k); else if (keys) keycap(x + w - nw - 13, y + 6, nw, 34, name); else padcap(x + w - nw - 14, y + 7, nw, 32, name, k != R1 && k != Version);
         return w;
     }

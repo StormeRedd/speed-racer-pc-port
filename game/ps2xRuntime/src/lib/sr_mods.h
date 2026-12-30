@@ -20,6 +20,9 @@ namespace srmods
     void seen(uint64_t discOffset, size_t bytes);
     int track();
     // The cars' own numbers, read by the game at the start of each race: the improved or the original ones from now on.
+    bool versions(int car);            // this car (0 to 24) can be had in its other version too: what is needed is there and fits this disc
+    void asks(int (*newer)(int car)); // 0 the first, 1 the new one, 2 the new one of another driver: // which of the two a race gets, asked as the game begins to read the car
+    bool newer(int car);               // the one it read last
     void physics(bool better);
     bool read(uint64_t discOffset, uint8_t *out, size_t bytes);
 }

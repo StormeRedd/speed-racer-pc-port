@@ -7,7 +7,7 @@
 
 namespace
 {
-constexpr uint32_t kRam = 0x1FFFFFFu, kMark = 0x93000000u;
+constexpr uint32_t kRam = 0x3FFFFFFu, kMark = 0x93000000u;
 struct Piece
 {
     uint32_t from = 0, bytes = 0;   // left in the game's memory (the picture itself)

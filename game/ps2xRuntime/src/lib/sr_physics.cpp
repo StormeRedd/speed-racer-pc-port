@@ -2,6 +2,7 @@
 // The game works out engine, springs, grip and contacts; this adds brakes that bite, weight that moves forward and back,
 // less grip on a wet track, and cars that are turned by where they are struck. Nothing here runs with the original handling.
 #include "sr_physics.h"
+#include "sr_motor.h"
 #include "sr_lobby.h"
 #include "sr_config.h"
 #include "sr_weather.h"
@@ -27,11 +28,11 @@ namespace
     struct Ram
     {
         uint8_t *at;
-        uint32_t word(uint32_t a) const { uint32_t v; std::memcpy(&v, at + (a & 0x1FFFFFCu), 4); return v; }
-        float real(uint32_t a) const { float v; std::memcpy(&v, at + (a & 0x1FFFFFCu), 4); return v; }
-        uint8_t byte(uint32_t a) const { return at[a & 0x1FFFFFFu]; }
+        uint32_t word(uint32_t a) const { uint32_t v; std::memcpy(&v, at + (a & 0x3FFFFFCu), 4); return v; }
+        float real(uint32_t a) const { float v; std::memcpy(&v, at + (a & 0x3FFFFFCu), 4); return v; }
+        uint8_t byte(uint32_t a) const { return at[a & 0x3FFFFFFu]; }
         V vec(uint32_t a) const { return {real(a), real(a + 4u), real(a + 8u)}; }
-        void put(uint32_t a, float v) const { std::memcpy(at + (a & 0x1FFFFFCu), &v, 4); }
+        void put(uint32_t a, float v) const { std::memcpy(at + (a & 0x3FFFFFCu), &v, 4); }
         void add(uint32_t a, V v) const { put(a, real(a) + v.x), put(a + 4u, real(a + 4u) + v.y), put(a + 8u, real(a + 8u) + v.z); }
     };
     // Of the game's car.
@@ -130,6 +131,12 @@ void srDriven(uint8_t *rdram, float dt, uint32_t at)
     g_brake[i].store(c.brake, std::memory_order_relaxed);
     const float rubs = held * (1.0f - std::min(wet * 2.0f, 1.0f)) * std::max(better ? c.brake * std::clamp((along - 22.0f) / 45.0f, 0.0f, 1.0f) : 0.0f, std::clamp((std::fabs(across) - 7.0f) / 14.0f, 0.0f, 1.0f));
     g_smoke[i].store(towards(g_smoke[i].load(std::memory_order_relaxed), rubs, dt / (rubs > 0.0f ? 0.12f : 0.45f)), std::memory_order_relaxed);
+
+    { const V place = ram.vec(car + PLACE); srmotor::step(rdram, dt, car, pedal, along, across, held, c.brake, {place.x, place.y, place.z}, {going.x, going.y, going.z}, {right.x, right.y, right.z}); }
+
+    // Tests: everything the game knows of a car, now and then.
+    static std::FILE *const look = std::getenv("SR_ATLOOK") ? std::fopen(std::getenv("SR_ATLOOK"), "wb") : nullptr;
+    if (static int n = 0; look && ++n % 61 == 0) { const uint32_t head[4] = {uint32_t(i), at, car, body}; std::fwrite(head, 4, 4, look); std::fwrite(rdram + (at & 0x3FFFFFFu), 1, 0x900, look); std::fwrite(rdram + (body & 0x3FFFFFFu), 1, 0x200, look); std::fwrite(rdram + (car & 0x3FFFFFFu), 1, 0x600, look); std::fflush(look); }
 
     // Tests: how the car goes, with either handling.
     static const bool tells = std::getenv("SR_FORCES") != nullptr;

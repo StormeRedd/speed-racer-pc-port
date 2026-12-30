@@ -4,6 +4,7 @@
 namespace srcalls
 {
     void ask(uint32_t routine, uint32_t a0, uint32_t a1 = 0u);
+    void set(uint32_t routine, uint32_t a0, float value); // one that takes a number with a fraction
     void blow(uint32_t kind, uint32_t by, uint32_t on, float points); // one car hits the other
     bool running(); // what the game does now was asked for here (a blow does not count: it only asks for its effects)
 }

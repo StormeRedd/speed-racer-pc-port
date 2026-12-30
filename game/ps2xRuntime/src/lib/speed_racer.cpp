@@ -25,7 +25,7 @@ namespace
         uint32_t p;
         std::memcpy(&p, s, 4);
         // MabString: o primeiro campo aponta para o texto
-        if (p >= 0x600000u && p < 0x2000000u) { const char *q = reinterpret_cast<const char *>(rdram + p); if (*q == 0 || (*q >= 32 && *q < 127)) return q; }
+        if (p >= 0x600000u && p < 0x4000000u) { const char *q = reinterpret_cast<const char *>(rdram + p); if (*q == 0 || (*q >= 32 && *q < 127)) return q; }
         return s;
     }
 }
@@ -78,9 +78,9 @@ int srTurn()
     if (!g_ram) return 0;
     const auto word = [](uint32_t a) { uint32_t v; std::memcpy(&v, g_ram + (a & PS2_RAM_MASK & ~3u), 4); return v; };
     const uint32_t windows = word(0x5EE58Cu);
-    if (windows < 0x100000u || windows >= 0x2000000u) return 0;
+    if (windows < 0x100000u || windows >= 0x4000000u) return 0;
     const uint32_t count = word(windows + 0xB4u), list = word(windows + 0xB8u);
-    if (count > 4u || list < 0x100000u || list >= 0x2000000u) return 0;
+    if (count > 4u || list < 0x100000u || list >= 0x4000000u) return 0;
     int who = 0;
     for (uint32_t n = 0; n < count; ++n)
         if (const uint32_t c = word(list + n * 4u); c < 2u) who |= 1 << c;
@@ -218,7 +218,7 @@ void srDriverNames(const std::vector<std::pair<std::string, std::string>> &wante
     const auto text = [&](uint32_t a)
     {
         if (!(g_ram[a] & 1u)) return std::string(reinterpret_cast<const char *>(g_ram) + a + 1, std::min<size_t>(g_ram[a] / 2u, 10u));
-        const uint32_t n = word(a + 4u), p = word(a + 8u); return n < 64u && p > 0x100000u && p < 0x1FFFF00u ? std::string(reinterpret_cast<const char *>(g_ram) + p, n) : std::string();
+        const uint32_t n = word(a + 4u), p = word(a + 8u); return n < 64u && p > 0x100000u && p < 0x3FFFF00u ? std::string(reinterpret_cast<const char *>(g_ram) + p, n) : std::string();
     };
     if (records.empty() || word(records[0].at) != kKind || text(records[0].at + 4u) != records[0].car)
     {
@@ -257,7 +257,7 @@ void srKeepRam()
     bool now = IsKeyDown(90);
     if (byZone)
     {
-        const auto at = [](uint32_t a) { uint32_t v = 0u; if (a >= 0x100000u && a < 0x1FFFFFCu) std::memcpy(&v, g_ram + (a & ~3u), 4); return v; };
+        const auto at = [](uint32_t a) { uint32_t v = 0u; if (a >= 0x100000u && a < 0x3FFFFFCu) std::memcpy(&v, g_ram + (a & ~3u), 4); return v; };
         const uint32_t list = at(at(at(at(0x5ED460u) + 0x30u) + 0x140u) + 0x10u), body = at(at(list) + 0x7Cu), level = body ? at(body + 0x41Cu) : 0u;
         static int64_t since = 0;
         const int64_t t = millis();
@@ -269,7 +269,7 @@ void srKeepRam()
     if (now && !down)
         if (std::FILE *f = std::fopen((std::string(folder) + "/ram" + std::to_string(++number) + ".bin").c_str(), "wb"))
         {
-            std::fwrite(g_ram, 1, 0x2000000u, f);
+            std::fwrite(g_ram, 1, 0x4000000u, f);
             std::fclose(f);
         }
     down = now;
@@ -287,7 +287,7 @@ bool srRacing()
 {
     if (!g_ram)
         return false;
-    const auto word = [](uint32_t a) { uint32_t v = 0u; if (a >= 0x100000u && a < 0x2000000u - 4u) std::memcpy(&v, g_ram + (a & ~3u), 4); return v; };
+    const auto word = [](uint32_t a) { uint32_t v = 0u; if (a >= 0x100000u && a < 0x4000000u - 4u) std::memcpy(&v, g_ram + (a & ~3u), 4); return v; };
     const uint32_t race = word(word(0x5ED460u) + 0x30u), cars = race ? word(race + 0x140u) : 0u, count = cars ? word(cars + 0xCu) : 0u;
     const bool now = count >= 1u && count <= 16u;
     if (g_raceOn.exchange(now) != now) // (the window and the game both ask)

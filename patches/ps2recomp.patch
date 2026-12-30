@@ -12,7 +12,7 @@ index 3c39b7e..e72c1eb 100644
          // Physical IOP RAM access shared by the emulator, SIF DMA, and HLE services. Addresses are IOP addresses.
          [[nodiscard]] uint32_t allocateMemory(uint32_t size, uint32_t alignment = 16u);
 diff --git a/ps2xIOP/src/emulator/core/iop_spu2.cpp b/ps2xIOP/src/emulator/core/iop_spu2.cpp
-index 4d4feff..906e9c1 100644
+index 4d4feff..6b14c18 100644
 --- a/ps2xIOP/src/emulator/core/iop_spu2.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_spu2.cpp
 @@ -1,5 +1,11 @@
@@ -130,7 +130,7 @@ index 4d4feff..906e9c1 100644
                  for (uint32_t i = 0; i < kVoicesPerCore; ++i)
                  {
                      Voice &voice = core.voices[i];
-@@ -623,47 +666,68 @@ namespace ps2x::iop::detail
+@@ -623,47 +666,79 @@ namespace ps2x::iop::detail
                      const int32_t fraction = static_cast<int32_t>(voice.pitchCounter);
                      const int32_t sample = voice.previous + (((voice.current - voice.previous) * fraction) >> 12);
                      const int32_t value = (sample * voice.envelope) >> 15;
@@ -203,6 +203,17 @@ index 4d4feff..906e9c1 100644
 +            for (const int32_t value : external)
 +                out.push_back(static_cast<int16_t>(value));
              m_admaFrame = (m_admaFrame + 1u) % kAdmaBlockFrames;
++            static const char *const s_dump = std::getenv("SR_VOICEDUMP"); static uint64_t s_dumped = 0u; // tests only: what every voice does, 20 times a second, and the memory of the sounds
++            if (s_dump && ++s_dumped % 2400u == 0u)
++            {
++                static std::FILE *const f = std::fopen((std::string(s_dump) + "/vozes.txt").c_str(), "w");
++                if (f)
++                {
++                    for (uint32_t c = 0; c < 2u; ++c) for (uint32_t i = 0; i < kVoicesPerCore; ++i) { const Voice &v = m_cores[c].voices[i]; if (v.phase != Phase::Off) std::fprintf(f, "%.2f %u %u %06x %u %d %d %d %d\n", double(s_dumped) / 48000.0, c, i, v.startAddress, v.pitch, v.volumeLeft, v.volumeRight, v.envelope, v.music ? 1 : 0); }
++                    if (s_dumped % 48000u == 0u) std::fflush(f);
++                }
++                if (s_dumped % 240000u == 0u) if (std::FILE *const r = std::fopen((std::string(s_dump) + "/ram_" + std::to_string(s_dumped / 48000u) + ".bin").c_str(), "wb")) { std::fwrite(m_ram.data(), 2, m_ram.size(), r); std::fclose(r); }
++            }
 +            if (g_logging && ++g_logFrame % 48000u == 0u)
 +            {
 +                std::string line;
@@ -646,7 +657,7 @@ index aa2c32f..f5cdcd5 100644
  
  
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index 1d95b1f..0301b5f 100644
+index 1d95b1f..eae54f5 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
 @@ -375,7 +375,11 @@ function(ps2x_stage_ffmpeg_runtime_dlls target_name)
@@ -661,7 +672,7 @@ index 1d95b1f..0301b5f 100644
      src/lib/game_overrides.cpp
      src/lib/gs/ps2_gif_arbiter.cpp
      src/lib/ps2_audio.cpp
-@@ -393,6 +397,49 @@ add_library(ps2_runtime STATIC
+@@ -393,6 +397,50 @@ add_library(ps2_runtime STATIC
      src/lib/ps2_runtime.cpp
      src/lib/ps2_vif1_interpreter.cpp
      src/lib/vu/ps2_vu1_core.cpp
@@ -693,6 +704,7 @@ index 1d95b1f..0301b5f 100644
 +    src/lib/sr_people.cpp
 +    src/lib/sr_far.cpp
 +    src/lib/sr_zone.cpp
++    src/lib/sr_motor.cpp
 +    src/lib/sr_glass.cpp
 +    src/lib/sr_words.cpp
 +    src/lib/sr_window.cpp
@@ -711,7 +723,7 @@ index 1d95b1f..0301b5f 100644
      src/lib/vu/ps2_vu1_upper.cpp
      src/lib/vu/ps2_vu1_lower.cpp
      src/lib/games_database.cpp
-@@ -576,7 +623,7 @@ endif()
+@@ -576,7 +624,7 @@ endif()
  
  # Work around WinAPI vs raylib symbol clash for CloseWindow on x64
  if(MSVC)
@@ -720,7 +732,7 @@ index 1d95b1f..0301b5f 100644
  endif()
  
  # Vita: Work around for GCC 10's LTO plugin
-@@ -610,3 +657,7 @@ endif()
+@@ -610,3 +658,7 @@ endif()
  install(DIRECTORY include/
      DESTINATION include
  )
@@ -748,6 +760,19 @@ index ea91742..fdb170a 100644
                      /OPT:REF # remove unreferenced
                      /OPT:ICF # fold identical COMDATs
                  >
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index 06d1dc1..d8c2910 100644
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -516,7 +516,7 @@ private:
+     uint32_t m_guestHeapLimit = PS2_RAM_SIZE;
+     uint32_t m_guestHeapSuggestedBase = 0x00100000u;
+     bool m_guestHeapConfigured = false;
+-    uint32_t m_asyncCallbackStackFloor = 0x01F00000u;
++    uint32_t m_asyncCallbackStackFloor = 0x03F00000u;
+     uint32_t m_asyncCallbackStackTop = PS2_RAM_SIZE;
+ 
+     std::atomic<uint32_t> m_missingFunctionPolicy{static_cast<uint32_t>(MissingFunctionPolicy::ContinueToTarget)};
 diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
 index 9d859db..65aee39 100644
 --- a/ps2xRuntime/include/ps2_runtime_macros.h
@@ -1401,7 +1426,7 @@ index cfacd16..b03797d 100644
      uint64_t m_sliceEndCycle = kDefaultTimeSliceCycles;
      std::thread::id m_executorThread{};
 diff --git a/ps2xRuntime/include/runtime/ps2_address.h b/ps2xRuntime/include/runtime/ps2_address.h
-index feb22e6..0fd7623 100644
+index feb22e6..317c4e7 100644
 --- a/ps2xRuntime/include/runtime/ps2_address.h
 +++ b/ps2xRuntime/include/runtime/ps2_address.h
 @@ -52,7 +52,15 @@ static inline constexpr bool Ps2IsPhysicalSpecialAddress(uint32_t physAddr)
@@ -1428,14 +1453,41 @@ index feb22e6..0fd7623 100644
 +// Nearly every access of a game is plain RAM: only the rest needs the long question.
 +static PS2_ALWAYS_INLINE bool Ps2IsSpecialAddress(uint32_t addr)
 +{
-+    if (addr < 0x02000000u) [[likely]]
++    if (addr < 0x04000000u) [[likely]]
 +        return false;
 +    return Ps2IsSpecialAddressSlow(addr);
 +}
 +
  #endif // PS2_ADDRESS_H
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+index 09f3d9c..d699d1a 100644
+--- a/ps2xRuntime/include/runtime/ps2_memory.h
++++ b/ps2xRuntime/include/runtime/ps2_memory.h
+@@ -24,8 +24,8 @@
+ 
+ class GS;
+ 
+-constexpr uint32_t PS2_RAM_SIZE = 32u * 1024u * 1024u; // 32MB
+-constexpr uint32_t PS2_RAM_MASK = PS2_RAM_SIZE - 1u;   // Mask for 32MB alignment
++constexpr uint32_t PS2_RAM_SIZE = 64u * 1024u * 1024u; // twice the console's: eight cars of the new version need more than its 32
++constexpr uint32_t PS2_RAM_MASK = PS2_RAM_SIZE - 1u;   // Mask of the whole memory
+ constexpr uint32_t PS2_RAM_BASE = 0x00000000;          // Physical base of RDRAM
+ constexpr uint32_t PS2_SCRATCHPAD_BASE = 0x70000000;
+ constexpr uint32_t PS2_SCRATCHPAD_ALIAS_BASE = 0xF0000000;
+diff --git a/ps2xRuntime/include/runtime/ps2_vu1.h b/ps2xRuntime/include/runtime/ps2_vu1.h
+index 67c8184..20305ac 100644
+--- a/ps2xRuntime/include/runtime/ps2_vu1.h
++++ b/ps2xRuntime/include/runtime/ps2_vu1.h
+@@ -226,6 +226,7 @@ private:
+ 
+     uint64_t m_cycle = 0;
+     uint64_t m_nextWriteSequence = 0;
++    bool m_scoreboardUsed = true; // Speed Racer port: the big tables above are only written by the slow engine; clean ones need no cleaning
+     uint64_t m_efuResourceReady = 0;
+     uint32_t m_workingClip = 0;
+     uint32_t m_currentUpperInstruction = 0;
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index bb22474..0d6760b 100644
+index bb22474..ba04f73 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,3 +1,10 @@
@@ -1502,7 +1554,7 @@ index bb22474..0d6760b 100644
 +        const auto word = [rdram](uint32_t address)
 +        {
 +            uint32_t value = 0u;
-+            std::memcpy(&value, rdram + (address & 0x1FFFFFCu), sizeof(value));
++            std::memcpy(&value, rdram + (address & 0x3FFFFFCu), sizeof(value));
 +            return value;
 +        };
 +        std::ostringstream out;
@@ -2263,8 +2315,37 @@ index b9551a3..e7c1cd1 100644
          setReturnS32(ctx, open ? 1 : 0);
      }
  
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/State.h b/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/State.h
+index d6b7549..5c30b0d 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/State.h
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/State.h
+@@ -243,20 +243,20 @@ inline std::filesystem::path g_cdrom_cwd;
+ inline std::string g_ps2_cwd_device = "host0";
+ 
+ static constexpr uint32_t kRpcPacketSize = 64;
+-static constexpr uint32_t kRpcPacketPoolBase = 0x01F00000;
++static constexpr uint32_t kRpcPacketPoolBase = 0x03F00000;
+ static constexpr uint32_t kRpcPacketPoolBytes = 0x00010000;
+ static constexpr uint32_t kRpcPacketPoolCount = kRpcPacketPoolBytes / kRpcPacketSize;
+-static constexpr uint32_t kRpcServerPoolBase = 0x01F10000;
++static constexpr uint32_t kRpcServerPoolBase = 0x03F10000;
+ static constexpr uint32_t kRpcServerPoolBytes = 0x00010000;
+ static constexpr uint32_t kRpcServerStride = 0x80;
+ static constexpr uint32_t kRpcServerPoolCount = kRpcServerPoolBytes / kRpcServerStride;
+ 
+-static constexpr uint32_t kTlsPoolBase = 0x01F20000;
++static constexpr uint32_t kTlsPoolBase = 0x03F20000;
+ static constexpr uint32_t kTlsPoolBytes = 0x00010000;
+ static constexpr uint32_t kTlsBlockSize = 0x100;
+ static constexpr uint32_t kTlsPoolCount = kTlsPoolBytes / kTlsBlockSize;
+ 
+-static constexpr uint32_t kBootModePoolBase = 0x01F30000;
++static constexpr uint32_t kBootModePoolBase = 0x03F30000;
+ static constexpr uint32_t kBootModePoolBytes = 0x00001000;
+ 
+ static constexpr uint32_t kSifRpcModeNowait = 0x01;
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
-index 07fcd29..261f9c4 100644
+index 07fcd29..213042b 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
 @@ -1,3 +1,5 @@
@@ -2273,6 +2354,15 @@ index 07fcd29..261f9c4 100644
  #include "Common.h"
  #include "RPC.h"
  #include "../../ps2_iop_transport.h"
+@@ -378,7 +380,7 @@ namespace ps2_syscalls
+         };
+         const auto looksLikeSize = [](uint32_t value)
+         {
+-            return value <= 0x02000000u;
++            return value <= PS2_RAM_SIZE;
+         };
+         const auto plausiblePack = [&](uint32_t sendSize,
+                                        uint32_t receiveBuffer,
 @@ -968,38 +970,63 @@ namespace ps2_syscalls
          SifCallRpc(rdram, ctx, runtime);
      }
@@ -2356,7 +2446,7 @@ index 07fcd29..261f9c4 100644
      {
          uint32_t queuePtr = getRegU32(ctx, 4);
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
-index 401e53e..778b53d 100644
+index 401e53e..2f8d0b1 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 @@ -1,3 +1,4 @@
@@ -2385,6 +2475,33 @@ index 401e53e..778b53d 100644
          *param = raw;
  
          setReturnS32(ctx, 0);
+@@ -549,7 +557,7 @@ namespace ps2_syscalls
+         const uint32_t heapBase = (heapBaseRaw + 0xFu) & ~0xFu;
+ 
+         // Silent Hill and other games often pass -1 (0xFFFFFFFF) to mean "rest of RAM".
+-        static constexpr uint32_t kDefaultGuestHeapEnd = 0x01F00000u;
++        static constexpr uint32_t kDefaultGuestHeapEnd = 0x03F00000u;
+         uint32_t heapLimit = kDefaultGuestHeapEnd;
+ 
+         if (heapSize != 0u && heapSize != 0xFFFFFFFFu)
+@@ -589,7 +597,7 @@ namespace ps2_syscalls
+     {
+         (void)rdram;
+ 
+-        static constexpr uint32_t kDefaultGuestHeapEnd = 0x01F00000u;
++        static constexpr uint32_t kDefaultGuestHeapEnd = 0x03F00000u;
+ 
+         const uint32_t ret = runtime
+                                  ? runtime->guestHeapLimit()
+@@ -602,7 +610,7 @@ namespace ps2_syscalls
+     {
+         (void)rdram;
+         (void)runtime;
+-        setReturnU32(ctx, PS2_RAM_SIZE);
++        setReturnU32(ctx, 32u * 1024u * 1024u); // what the console has: the game goes by it
+     }
+ 
+     void InitTLB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 index f42ccda..07d5f96 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
@@ -2600,7 +2717,7 @@ index f42ccda..07d5f96 100644
      {
          std::lock_guard<std::mutex> lock(m_queueMutex);
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-index 9281d5f..89a9c55 100644
+index 9281d5f..7f0ef89 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 @@ -1,3 +1,6 @@
@@ -2610,12 +2727,14 @@ index 9281d5f..89a9c55 100644
  #include "runtime/gs/gs_frontend.h"
  #include "runtime/gs/gs_cpu_backend.h"
  #include "ps2_log.h"
-@@ -638,9 +641,55 @@ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
+@@ -638,9 +641,59 @@ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
      return true;
  }
  
 +// SIGNAL, FINISH, LABEL and the display registers belong to the game's side: everything else in the
 +// packet is only of interest to the graphics card.
++uint32_t srDrawnInto = 0u; // Speed Racer port: the page of the picture now drawn into (ps2_vif1_interpreter.cpp looks at it, on the same thread)
++
 +template <typename Fn>
 +static void visitControlRegisters(const uint8_t *data, uint32_t sizeBytes, Fn &&write)
 +{
@@ -2641,6 +2760,8 @@ index 9281d5f..89a9c55 100644
 +                    const uint8_t reg = data[at + 8u];
 +                    if (reg >= 0x59u && reg <= 0x62u)
 +                        write(reg, loadLE64(data + at));
++                    else if (reg == 0x4Cu || reg == 0x4Du)
++                        srDrawnInto = static_cast<uint32_t>(loadLE64(data + at)) & 0x1FFu;
 +                }
 +            }
 +        }
@@ -2666,7 +2787,7 @@ index 9281d5f..89a9c55 100644
      if (!data || sizeBytes < 16 || !m_backend)
          return;
  
-@@ -1062,12 +1111,32 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
+@@ -1062,12 +1115,32 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
  
  void GS::writeRegister(uint8_t regAddr, uint64_t value)
  {
@@ -2699,7 +2820,7 @@ index 9281d5f..89a9c55 100644
      const bool interestingReg =
          regAddr == GS_REG_PRIM ||
          regAddr == GS_REG_RGBAQ ||
-@@ -1617,7 +1686,10 @@ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
+@@ -1617,7 +1690,10 @@ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
  
  bool GS::clearFramebufferContext(uint32_t contextIndex, uint32_t rgba)
  {
@@ -2710,7 +2831,7 @@ index 9281d5f..89a9c55 100644
      return m_backend && m_backend->ClearFramebuffer(m_ctx[(contextIndex != 0u) ? 1 : 0], rgba);
  }
  
-@@ -1629,7 +1701,10 @@ bool GS::clearActiveFramebuffer(uint32_t rgba)
+@@ -1629,7 +1705,10 @@ bool GS::clearActiveFramebuffer(uint32_t rgba)
  
  uint32_t GS::consumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes)
  {
@@ -2747,21 +2868,22 @@ index c0507c7..7d60b91 100644
      pkt.pathId = pathId;
      pkt.path2DirectHl = (pathId == GifPathId::Path2) && path2DirectHl;
 diff --git a/ps2xRuntime/src/lib/ps2_audio_stream.cpp b/ps2xRuntime/src/lib/ps2_audio_stream.cpp
-index 70af41d..b36548c 100644
+index 70af41d..56c6ea1 100644
 --- a/ps2xRuntime/src/lib/ps2_audio_stream.cpp
 +++ b/ps2xRuntime/src/lib/ps2_audio_stream.cpp
-@@ -1,3 +1,10 @@
+@@ -1,3 +1,11 @@
 +#include <string>
 +#include <cstdio>
 +#include <cstdlib>
 +#include "sr_weather.h"
 +#include "sr_zone.h"
++#include "sr_motor.h"
 +#include "sr_lobby.h"
 +#include "sr_config.h"
  #include "ps2_audio_stream.h"
  
  #include "ps2_host_backend.h"
-@@ -10,8 +17,13 @@
+@@ -10,8 +18,13 @@
  #include <cstdlib>
  #include <cstring>
  
@@ -2776,7 +2898,7 @@ index 70af41d..b36548c 100644
        m_capacity(capacityFrames + 1u),
        m_prebuffer(std::min(prebufferFrames, capacityFrames)),
        m_maxLatency(std::min(maxLatencyFrames, capacityFrames)),
-@@ -36,7 +48,7 @@ size_t Spu2FrameRing::push(const int16_t *samples, size_t frames)
+@@ -36,7 +49,7 @@ size_t Spu2FrameRing::push(const int16_t *samples, size_t frames)
      {
          const size_t index = (write + i) % m_capacity;
          const size_t run = std::min(count - i, m_capacity - index);
@@ -2785,7 +2907,7 @@ index 70af41d..b36548c 100644
          i += run;
      }
      m_writeIndex.store((write + count) % m_capacity, std::memory_order_release);
-@@ -51,7 +63,7 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
+@@ -51,7 +64,7 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
  
      if (m_starving && queued < m_prebuffer)
      {
@@ -2794,7 +2916,7 @@ index 70af41d..b36548c 100644
          return 0u;
      }
      m_starving = false;
-@@ -86,11 +98,11 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
+@@ -86,11 +99,11 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
              break;
          const size_t index0 = (read + base) % m_capacity;
          const size_t index1 = (read + base + 1u) % m_capacity;
@@ -2810,7 +2932,7 @@ index 70af41d..b36548c 100644
          }
          ++produced;
          phase += ratio;
-@@ -103,7 +115,7 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
+@@ -103,7 +116,7 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
  
      if (produced < frames)
      {
@@ -2819,7 +2941,7 @@ index 70af41d..b36548c 100644
          m_starving = true;
          m_phase = 0.0;
          m_underruns.fetch_add(1u, std::memory_order_relaxed);
-@@ -125,7 +137,87 @@ namespace
+@@ -125,7 +138,87 @@ namespace
      // raylib audio callbacks carry no user pointer.
      std::atomic<Spu2FrameRing *> g_activeRing{nullptr};
  
@@ -2907,7 +3029,7 @@ index 70af41d..b36548c 100644
      void fillHostAudio(void *buffer, unsigned int frames)
      {
          Spu2FrameRing *ring = g_activeRing.load(std::memory_order_acquire);
-@@ -134,7 +226,53 @@ namespace
+@@ -134,7 +227,54 @@ namespace
              std::memset(buffer, 0, static_cast<size_t>(frames) * 2u * sizeof(int16_t));
              return;
          }
@@ -2949,6 +3071,7 @@ index 70af41d..b36548c 100644
 +        static std::vector<float> dry; static float ours = 0.0f; const float oursTo = srweather::heard() ? 1.0f : 0.0f;
 +        dry = mix;
 +        srweather::sound(mix.data(), frames);
++        srmotor::mix(mix.data(), frames);
 +        srzone::sound(mix.data(), frames);
 +        for (unsigned int i = 0; i < frames; ++i)
 +        {
@@ -2962,7 +3085,7 @@ index 70af41d..b36548c 100644
      }
  #endif
  }
-@@ -241,7 +379,12 @@ namespace
+@@ -241,7 +381,12 @@ namespace
          {
              if (!m_file || frames == 0u)
                  return;
@@ -3124,7 +3247,7 @@ index 6bd1835..8410c8e 100644
      {
          if (runtime)
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index eeb72bc..b5e34f6 100644
+index eeb72bc..5085160 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
 @@ -1,7 +1,11 @@
@@ -3249,16 +3372,33 @@ index eeb72bc..b5e34f6 100644
  
          switch (address)
          {
-@@ -1379,7 +1410,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1379,7 +1410,11 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                      // Only bounds runaway (circular) chains: a frame's display
                      // list can hold several thousand tags.
                      const int kMaxChainTags = 1 << 20;
 -                    std::vector<uint8_t> chainBuf;
-+                    std::vector<uint8_t> chainBuf = srvif::on() ? srvif::buffer() : std::vector<uint8_t>{};
++                    // Room for what this channel sent lately, so that it never grows on the way.
++                    static size_t usual[2] = {};
++                    size_t &lately = usual[channelBase == 0x10009000u ? 1 : 0];
++                    const bool pooled = srvif::on();
++                    std::vector<uint8_t> chainBuf = pooled ? srvif::buffer(lately) : std::vector<uint8_t>{};
  
                      auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
                      {
-@@ -2045,6 +2076,59 @@ void PS2Memory::processPendingTransfers()
+@@ -1578,6 +1613,12 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                     chcr = (chcr & 0x0000FFFFu) | (lastTagUpper << 16);
+                     m_ioRegisters[channelBase + 0x00] = chcr;
+ 
++                    if (pooled)
++                    {
++                        lately = std::max(chainBuf.size(), lately - lately / 256u);
++                        if (chainBuf.empty())
++                            srvif::recycle(std::move(chainBuf));
++                    }
+                     if (!chainBuf.empty())
+                     {
+                         PendingTransfer pt;
+@@ -2045,6 +2086,59 @@ void PS2Memory::processPendingTransfers()
          gifStat = (gifStat & ~kGifFqcMask) | (observedGifQwc << 24u);
      }
  
@@ -3269,7 +3409,7 @@ index eeb72bc..b5e34f6 100644
 +    {
 +        if (!p.chainData.empty())
 +            return std::move(p.chainData);
-+        std::vector<uint8_t> out = srvif::buffer();
++        std::vector<uint8_t> out = srvif::buffer(size_t(p.qwc) * 16u);
 +        const uint8_t *base = p.fromScratchpad ? m_scratchpad : m_rdram;
 +        const uint32_t limit = p.fromScratchpad ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
 +        uint32_t from = 0u;
@@ -3318,7 +3458,7 @@ index eeb72bc..b5e34f6 100644
      for (size_t idx = 0; idx < m_pendingGifTransfers.size(); ++idx)
      {
          auto &p = m_pendingGifTransfers[idx];
-@@ -2168,6 +2252,48 @@ void PS2Memory::processPendingTransfers()
+@@ -2168,6 +2262,48 @@ void PS2Memory::processPendingTransfers()
      m_pendingVif0Transfers.clear();
  
      const bool hadVif1 = !m_pendingVif1Transfers.empty();
@@ -3367,7 +3507,7 @@ index eeb72bc..b5e34f6 100644
      for (auto &p : m_pendingVif1Transfers)
      {
          if (!p.chainData.empty())
-@@ -2225,7 +2351,7 @@ void PS2Memory::processPendingTransfers()
+@@ -2225,7 +2361,7 @@ void PS2Memory::processPendingTransfers()
      }
      m_pendingVif1Transfers.clear();
  
@@ -3376,7 +3516,7 @@ index eeb72bc..b5e34f6 100644
          m_gifArbiter->drain();
  
      static constexpr uint32_t GIF_CHANNEL = 0x1000A000;
-@@ -2309,11 +2435,38 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
+@@ -2309,11 +2445,38 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
          m_gifArbiter->drain();
  }
  
@@ -3416,7 +3556,7 @@ index eeb72bc..b5e34f6 100644
      if (pathId == GifPathId::Path3)
      {
          if (m_path3Masked)
-@@ -2325,7 +2478,11 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
+@@ -2325,7 +2488,11 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
      }
  
      if (m_gifArbiter)
@@ -3428,7 +3568,7 @@ index eeb72bc..b5e34f6 100644
      else if (m_gifPacketCallback)
          m_gifPacketCallback(data, sizeBytes);
  
-@@ -2674,6 +2831,8 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+@@ -2674,6 +2841,8 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
  
      if (isGsPrivReg(address))
      {
@@ -3437,7 +3577,7 @@ index eeb72bc..b5e34f6 100644
          // NB: unreachable from read8/16/32/64 today, same reasoning as the write
          // path above; kept correct for direct callers.
          const uint32_t off = address & 7u;
-@@ -2701,8 +2860,12 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+@@ -2701,8 +2870,12 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
          serviceIpuDma();
      }
  
@@ -3451,11 +3591,12 @@ index eeb72bc..b5e34f6 100644
          const uint32_t mode = m_ioRegisters.count(0x10003010u) ? m_ioRegisters[0x10003010u] : 0u;
          const uint32_t ctrl = m_ioRegisters.count(0x10003000u) ? m_ioRegisters[0x10003000u] : 0u;
 diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
-index 8590f14..8fe123a 100644
+index 8590f14..3416fc6 100644
 --- a/ps2xRuntime/src/lib/ps2_pad.cpp
 +++ b/ps2xRuntime/src/lib/ps2_pad.cpp
-@@ -1,5 +1,12 @@
+@@ -1,5 +1,13 @@
 +#include <cmath>
++#include "sr_motor.h"
 +#include "sr_config.h"
 +#include "sr_pads.h"
 +#include "sr_lobby.h"
@@ -3467,7 +3608,7 @@ index 8590f14..8fe123a 100644
  #include <cstring>
  
  namespace
-@@ -25,100 +32,182 @@ namespace
+@@ -25,100 +33,183 @@ namespace
      constexpr uint16_t PAD_L2 = 0x0100u;
  }
  
@@ -3653,6 +3794,7 @@ index 8590f14..8fe123a 100644
 +        else if (srlobby::racing()) v[srcfg::Start] = v[srcfg::Select] = 0.0f; // it has a menu of its own: the race of the others goes on
      }
 -    else
++    srmotor::foot(port, v[srcfg::R2]);
 +    static const bool look = std::getenv("SR_DRIVELOG") && std::getenv("SR_NODRIVE"); // tests: only tells where the car is
 +    if (look && g_raceRunning)
      {
@@ -3730,13 +3872,14 @@ index 8590f14..8fe123a 100644
      data[3] = static_cast<uint8_t>(btns >> 8);
      return true;
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..d3a3af0 100644
+index e60e0ba..8361761 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -1,3 +1,14 @@
+@@ -1,3 +1,15 @@
 +#include "sr_waiter.h"
 +#include "sr_config.h"
 +#include "sr_records.h"
++#include "sr_motor.h"
 +#include "sr_pads.h"
 +#include "sr_view.h"
 +#include "sr_fall.h"
@@ -3748,7 +3891,7 @@ index e60e0ba..d3a3af0 100644
  #include "ps2_runtime.h"
  #include "ps2_log.h"
  #include "ps2_stubs.h"
-@@ -30,6 +41,8 @@
+@@ -30,6 +42,8 @@
  #include <thread>
  #include <unordered_map>
  #include <sstream>
@@ -3757,7 +3900,16 @@ index e60e0ba..d3a3af0 100644
  
  namespace ps2_stubs
  {
-@@ -377,6 +390,40 @@ namespace
+@@ -94,7 +108,7 @@ namespace
+     constexpr uint32_t kGuestHeapDefaultBase = 0x00100000u;
+     constexpr uint32_t kGuestHeapDefaultAlignment = 16u;
+     constexpr uint32_t kGuestHeapSafetyPad = 0x1000u;
+-    constexpr uint32_t kGuestHeapHardLimit = 0x01F00000u;
++    constexpr uint32_t kGuestHeapHardLimit = 0x03F00000u;
+ 
+     constexpr uint32_t COP0_CAUSE_EXCCODE_MASK = 0x0000007Cu;
+     constexpr uint32_t COP0_CAUSE_BD = 0x80000000u;
+@@ -377,6 +391,40 @@ namespace
      }
  }
  
@@ -3798,7 +3950,7 @@ index e60e0ba..d3a3af0 100644
  static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
  {
      static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
-@@ -439,6 +486,35 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -439,6 +487,35 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
              }
          }
      }
@@ -3834,7 +3986,7 @@ index e60e0ba..d3a3af0 100644
      const bool needsLatch = !s_hasLatchedInitialFrame || currentTick != s_lastPresentationTick;
      if (needsLatch)
      {
-@@ -754,6 +830,14 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -754,6 +831,14 @@ bool PS2Runtime::syncCoreSubsystems()
      m_memory.setGifArbiter(&m_gifArbiter);
      m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
                                   {
@@ -3849,7 +4001,7 @@ index e60e0ba..d3a3af0 100644
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
                                       {
-@@ -772,6 +856,14 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -772,6 +857,14 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
      m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
                                   {
@@ -3864,7 +4016,7 @@ index e60e0ba..d3a3af0 100644
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
                                       {
-@@ -816,11 +908,17 @@ bool PS2Runtime::initialize(const char *title)
+@@ -816,11 +909,18 @@ bool PS2Runtime::initialize(const char *title)
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
  #else
          SetConfigFlags(FLAG_WINDOW_RESIZABLE);
@@ -3880,10 +4032,11 @@ index e60e0ba..d3a3af0 100644
 +        srfall::again();
 +        srpads::start();
 +        srrecords::load(srcfg::home() / L"moderno" / L"som");
++        srmotor::home(srcfg::home() / L"moderno" / L"som" / L"v2");
          if (m_debugUiInitCallback)
          {
              m_debugUiInitCallback(*this, m_debugUiUserData);
-@@ -1148,6 +1246,12 @@ void PS2Runtime::configureIoPathsFromElf(const std::string &elfPath)
+@@ -1148,6 +1248,12 @@ void PS2Runtime::configureIoPathsFromElf(const std::string &elfPath)
          paths.cdRoot = paths.elfDirectory;
          paths.mcRoot = paths.elfDirectory / "mc0";
      }
@@ -3896,7 +4049,7 @@ index e60e0ba..d3a3af0 100644
  
      setIoPaths(paths);
  }
-@@ -1218,6 +1322,38 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
+@@ -1218,6 +1324,38 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
      }
  }
  
@@ -3935,7 +4088,7 @@ index e60e0ba..d3a3af0 100644
  PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
  {
      pushDispatchPc(address);
-@@ -1280,6 +1416,8 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
+@@ -1280,6 +1418,8 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
      // targets after the first would otherwise hide every later one, so report the first few.
      constexpr uint32_t kMaxMissingFunctionReports = 16u;
      const uint32_t reportIndex = m_missingFunctionReports.fetch_add(1u, std::memory_order_acq_rel);
@@ -3944,7 +4097,7 @@ index e60e0ba..d3a3af0 100644
      const bool firstReport = reportIndex < kMaxMissingFunctionReports;
      const bool breakOnce = reportIndex == 0u;
  
-@@ -1447,21 +1585,28 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1447,21 +1587,28 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      // this charge bounds straight-line call chains that have no local loop.
      if (m_eeScheduler && m_eeScheduler->checkpointDue(EeScheduler::kGuestDispatchCycles))
      {
@@ -3975,7 +4128,7 @@ index e60e0ba..d3a3af0 100644
      {
          reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
  
-@@ -1483,21 +1628,25 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1483,21 +1630,25 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
          return false;
      }
  
@@ -4011,7 +4164,7 @@ index e60e0ba..d3a3af0 100644
  }
  
  void PS2Runtime::SignalException(R5900Context *ctx, PS2Exception exception)
-@@ -2271,6 +2420,7 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
+@@ -2271,6 +2422,7 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
      ps2TraceGuestWrite(rdram, GIF_TADR, 4u, tadr, 0u, "WRITE32", ctx);
      m_memory.writeIORegister(GIF_TADR, tadr);
      ps2TraceGuestWrite(rdram, GIF_CHCR, 4u, chcr, 0u, "WRITE32", ctx);
@@ -4019,7 +4172,7 @@ index e60e0ba..d3a3af0 100644
      if (m_memory.tryProcessNativeGifImageUploadChain(m_gs, tadr, chcr))
      {
          drainCompletedDmacHandlers(rdram);
-@@ -2317,7 +2467,10 @@ void PS2Runtime::postEeEvent(EeEvent event)
+@@ -2317,7 +2469,10 @@ void PS2Runtime::postEeEvent(EeEvent event)
  
  bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
  {
@@ -4031,7 +4184,7 @@ index e60e0ba..d3a3af0 100644
  }
  
  [[noreturn]] void PS2Runtime::eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc)
-@@ -2474,7 +2627,7 @@ void PS2Runtime::run()
+@@ -2474,7 +2629,7 @@ void PS2Runtime::run()
      // drawing on the game thread.
      {
          const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
@@ -4040,7 +4193,7 @@ index e60e0ba..d3a3af0 100644
          {
              auto backend = std::make_unique<GSCpuBackend>();
              backend->SetAsync(true);
-@@ -2483,6 +2636,26 @@ void PS2Runtime::run()
+@@ -2483,6 +2638,26 @@ void PS2Runtime::run()
          }
      }
  
@@ -4067,7 +4220,7 @@ index e60e0ba..d3a3af0 100644
      std::thread gameThread([&]()
                             {
          ThreadNaming::SetCurrentThreadName("GameThread");
-@@ -2539,35 +2712,63 @@ void PS2Runtime::run()
+@@ -2539,35 +2714,63 @@ void PS2Runtime::run()
  
              }
          });
@@ -4145,7 +4298,7 @@ index e60e0ba..d3a3af0 100644
              requestStop();
              break;
          }
-@@ -2577,6 +2778,7 @@ void PS2Runtime::run()
+@@ -2577,6 +2780,7 @@ void PS2Runtime::run()
      if (gameThread.joinable())
      {
          gameThread.join();
@@ -4153,7 +4306,7 @@ index e60e0ba..d3a3af0 100644
      }
  
      if (m_debugUiInitialized && m_debugUiShutdownCallback)
-@@ -2584,6 +2786,9 @@ void PS2Runtime::run()
+@@ -2584,6 +2788,9 @@ void PS2Runtime::run()
          m_debugUiShutdownCallback(*this, m_debugUiUserData);
          m_debugUiInitialized = false;
      }
@@ -4282,23 +4435,24 @@ index aff25e6..ee856b5 100644
      return true;
  }
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-index a3280a8..d4cffc5 100644
+index a3280a8..ca9e437 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-@@ -1,7 +1,12 @@
+@@ -1,7 +1,13 @@
 +#include <cstdlib>
 +#include <cstdio>
  // Based on Blackline Interactive implementation
  #include "runtime/ps2_memory.h"
 +#include "sr_vifthread.h"
  #include <algorithm>
++#include <cmath>
  #include <cstring>
 +#include <vector>
 +#include <immintrin.h>
  
  enum VIFCmd : uint8_t
  {
-@@ -81,6 +86,110 @@ namespace
+@@ -81,6 +87,110 @@ namespace
          return 0u;
      }
  
@@ -4409,7 +4563,344 @@ index a3280a8..d4cffc5 100644
      void uploadMicroMemory(uint8_t *micro, uint32_t microSize, uint32_t address,
                             const uint8_t *data, uint32_t size)
      {
-@@ -299,12 +408,152 @@ void PS2Memory::processVIF1Data(uint32_t srcPhys, uint32_t sizeBytes)
+@@ -287,6 +397,336 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
+     }
+ }
+ 
++// Speed Racer port: the points of the new cars say what they are for, in their fourth number, as something the console takes for nothing (its light is worked out with it): 0x51 the car as one sees
++// it, which the shadow leaves out, 0x52 the plain form that only the shadow is made from. The shadow is drawn into a picture of its own.
++extern uint32_t srDrawnInto; // gs_frontend.cpp
++extern bool srPointsAside; // ps2_vu1_core.cpp
++namespace
++{
++    uint32_t g_srPoints = 0u;
++    inline void srPoints(const uint8_t *first)
++    {
++        uint32_t fourth;
++        std::memcpy(&fourth, first + 12u, sizeof(fourth));
++        g_srPoints = (fourth >> 16) >= 0x51u && (fourth >> 16) <= 0x53u ? (fourth >> 16) & 3u : 0u;
++    }
++    inline bool srWanted()
++    {
++        const uint32_t what = g_srPoints;
++        g_srPoints = 0u;
++        static const int all = std::getenv("SR_SHADOWALL") ? std::atoi(std::getenv("SR_SHADOWALL")) : 0; // tests: 1 as if nothing was said, 2 everything everywhere
++        if (all > 2 && what) // the shadow alone: 3 the plain one, 4 that of the whole car
++            return srDrawnInto == 0x180u && what == (all == 3 ? 2u : 1u);
++        return what == 0u || what == 3u || all == 2 || (what == 1u ? srDrawnInto != 0x180u || all : srDrawnInto == 0x180u && !all);
++    }
++
++    // A triangle of a new car may say from which side nobody ever sees it (0x4000, 0x2000 in the fourth number of its last point; both: it shows nothing at all, corta7.py worked it
++    // out). Those now turned away from the eye are left out of the group before the program gets it, with the points only they used. The picture stays the same.
++    // The eye comes from the matrix in the memory of the program. Each program has it at its own place: the results of its first groups tell which.
++    struct SrProgram
++    {
++        uint64_t key = 0u;
++        int at = -1; // -1: not known yet, -2: never
++        int tries = 0;
++    };
++    SrProgram g_srPrograms[32];
++    SrProgram *g_srLearns = nullptr;
++    uint32_t g_srLearnAt = 0u, g_srLearnMany = 0u;
++    float g_srLearnFrom[8][4];
++    uint64_t g_srCutSeen = 0u, g_srCutLeft = 0u, g_srCutGroups = 0u, g_srCutGone = 0u;
++    constexpr int kSrMatrixAt[] = {6, 5, 0};
++    constexpr uint32_t kSrStart = 0x692u;
++
++    SrProgram *srProgram(const uint8_t *code, uint64_t generation)
++    {
++        static SrProgram *last = nullptr;
++        static uint64_t when = ~0ull;
++        if (when == generation && last)
++            return last;
++        when = generation;
++        // What the program begins with, and what it does where the ones of the two passes part.
++        uint64_t key = 0xcbf29ce484222325ull;
++        for (uint32_t i = 0; i < 32u; ++i)
++        {
++            uint64_t word;
++            std::memcpy(&word, code + kSrStart * 8u + i * 8u, 8u);
++            key = (key ^ word) * 0x100000001b3ull;
++            key ^= key >> 29;
++        }
++        for (SrProgram &p : g_srPrograms)
++        {
++            if (p.key == key)
++                return last = &p;
++            if (p.key == 0u)
++            {
++                p.key = key;
++                return last = &p;
++            }
++        }
++        return last = nullptr;
++    }
++    bool srPlace(const float *m, const float *p, float &x, float &y)
++    {
++        const float w = p[0] * m[3] + p[1] * m[7] + p[2] * m[11] + m[15];
++        if (!(w > 0.01f))
++            return false;
++        x = (p[0] * m[0] + p[1] * m[4] + p[2] * m[8] + m[12]) / w;
++        y = (p[0] * m[1] + p[1] * m[5] + p[2] * m[9] + m[13]) / w;
++        return x > 600.0f && x < 3500.0f && y > 600.0f && y < 3500.0f;
++    }
++    // After a group nobody touched: which matrix leads to the places the program wrote?
++    void srLearn(const uint8_t *vu)
++    {
++        SrProgram &p = *g_srLearns;
++        g_srLearns = nullptr;
++        for (int at : kSrMatrixAt)
++        {
++            if (p.at >= 0 && at != p.at)
++                continue;
++            float m[16];
++            std::memcpy(m, vu + at * 16, sizeof(m));
++            uint32_t good = 0u, bad = 0u;
++            for (uint32_t i = 0; i < g_srLearnMany; ++i)
++            {
++                float x, y;
++                if (!srPlace(m, g_srLearnFrom[i], x, y))
++                    continue;
++                uint32_t out[2];
++                std::memcpy(out, vu + ((g_srLearnAt + 3u * i) & 0x3FFu) * 16u, sizeof(out));
++                const float dx = x - float(out[0] & 0xFFFFu) / 16.0f, dy = y - float(out[1] & 0xFFFFu) / 16.0f;
++                (dx * dx + dy * dy < 0.25f ? good : bad)++;
++            }
++            if (p.at >= 0)
++            {
++                static uint32_t right = 0u, wrong = 0u;
++                (bad ? wrong : right)++;
++                if ((right + wrong) % 5000u == 0u || (bad && wrong < 10u))
++                    std::fprintf(stderr, "[cut] looked at again: %u right, %u wrong (matrix at %d, %u of its points not there)\n", right, wrong, at, bad);
++                return;
++            }
++            if (good >= 6u && !bad)
++            {
++                p.at = at;
++                std::fprintf(stderr, "[cut] program %llx has its matrix at %d\n", (unsigned long long)p.key, at);
++                return;
++            }
++        }
++        if (++p.tries >= 2000)
++            p.at = -2;
++    }
++    struct SrEye
++    {
++        float matrix[16];
++        float at[3];
++        bool good;
++    };
++    const SrEye &srEye(const uint8_t *vu, int at)
++    {
++        static SrEye eye = {};
++        if (!std::memcmp(eye.matrix, vu + at * 16, sizeof(eye.matrix)))
++            return eye;
++        std::memcpy(eye.matrix, vu + at * 16, sizeof(eye.matrix));
++        const float *m = eye.matrix;
++        // The place that has no place on the picture: x, y and w are all nothing there.
++        const double a[3][3] = {{m[0], m[4], m[8]}, {m[1], m[5], m[9]}, {m[3], m[7], m[11]}}, b[3] = {-double(m[12]), -double(m[13]), -double(m[15])};
++        const auto minor = [&](int r0, int r1, int c0, int c1) { return a[r0][c0] * a[r1][c1] - a[r0][c1] * a[r1][c0]; };
++        const double c0 = minor(1, 2, 1, 2), c1 = -minor(1, 2, 0, 2), c2 = minor(1, 2, 0, 1), det = a[0][0] * c0 + a[0][1] * c1 + a[0][2] * c2;
++        const double size = (std::abs(a[0][0]) + std::abs(a[0][1]) + std::abs(a[0][2])) * (std::abs(a[1][0]) + std::abs(a[1][1]) + std::abs(a[1][2])) * (std::abs(a[2][0]) + std::abs(a[2][1]) + std::abs(a[2][2]));
++        eye.good = std::isfinite(det) && std::abs(det) > size * 1e-6 && size > 0.0;
++        if (!eye.good)
++            return eye;
++        const double inv[3][3] = {{c0, -minor(0, 2, 1, 2), minor(0, 1, 1, 2)}, {c1, minor(0, 2, 0, 2), -minor(0, 1, 0, 2)}, {c2, -minor(0, 2, 0, 1), minor(0, 1, 0, 1)}};
++        double e[3];
++        for (int r = 0; r < 3; ++r)
++        {
++            e[r] = (inv[r][0] * b[0] + inv[r][1] * b[1] + inv[r][2] * b[2]) / det;
++            eye.at[r] = float(e[r]);
++        }
++        // From inside the car the other side is what one sees.
++        eye.good = std::isfinite(e[0] + e[1] + e[2]) && !(std::abs(e[0]) < 1.7 && e[1] > -0.8 && e[1] < 2.2 && std::abs(e[2]) < 4.1);
++        return eye;
++    }
++
++    // A group of a car as the game sends it, from its first UNPACK to the MSCAL that draws it. true: `made` is to be done in place of the `length` bytes at `from`.
++    template <uint32_t N> inline bool srAre(const uint8_t *at, const uint32_t (&want)[N])
++    {
++        return !std::memcmp(at, want, sizeof(want));
++    }
++    alignas(16) uint8_t g_srMade[32768];
++    int srCut(const uint8_t *from, uint32_t left, const uint8_t *vu, const uint8_t *code, uint64_t generation, uint32_t &length, uint32_t &made)
++    {
++        uint32_t first;
++        std::memcpy(&first, from, 4u);
++        const uint32_t n = (first >> 16) & 0xFFu, places = first & 0xFFFFu;
++        const uint32_t ways = 4u + 4u * n, points = ways + 8u + 4u * n, after = points + 8u + 16u * n;
++        length = after + 8u + 4u + 4u + 4u + 12u + 4u + 4u + 32u + 4u + 4u;
++        if (n < 3u || length > left)
++            return 0;
++        uint32_t c[2], t[17];
++        std::memcpy(c, from + ways, 8u);
++        if (c[0] != 0x01000101u || (c[1] & 0xFFFF0000u) != (0x6E000000u | n << 16))
++            return 0;
++        std::memcpy(c, from + points, 8u);
++        if (c[0] != 0x01000103u || (c[1] & 0xFFFF0000u) != (0x6C000000u | n << 16))
++            return 0;
++        const uint32_t at = c[1] & 0x3FFu;
++        const uint8_t *const p = from + points + 8u;
++        uint32_t fourth;
++        std::memcpy(&fourth, p + 12u, 4u);
++        const uint32_t what = fourth >> 16;
++        if (what < 0x51u || what > 0x53u || (places & 0xC000u) || (c[1] & 0xC000u))
++            return 0;
++        // STMASK mask, STCYCL, NOP, the filling, NOP NOP NOP, STCYCL, UNPACK of two, their 32 bytes, ITOP, MSCAL
++        std::memcpy(t, from + after, sizeof(t));
++        if (t[0] != 0x20000000u || t[2] != 0x01000300u || t[3] || (t[4] & 0xFF000000u) != 0x7C000000u || t[5] || t[6] || t[7] || t[8] != 0x01000101u || (t[9] & 0xFFFF0000u) != 0x6C020000u)
++            return 0;
++        uint32_t end[2];
++        std::memcpy(end, from + length - 8u, 8u);
++        if ((end[0] & 0xFFFF0000u) != 0x04000000u || end[1] != (0x14000000u | kSrStart))
++            return 0;
++        static FILE *const groups = std::getenv("SR_GROUPS") ? std::fopen(std::getenv("SR_GROUPS"), "wb") : nullptr; // tests: every group that is drawn, as it is
++        static uint32_t written = 0u;
++        if (groups && written < 400000u)
++        {
++            ++written;
++            std::fwrite(&n, 4u, 1u, groups);
++            std::fwrite(p, 16u, n, groups);
++            std::fflush(groups);
++        }
++        // The two passes over the shadow's picture and over that of the race each have their own form of the car.
++        static const bool aside = std::getenv("SR_SHADOWALL") != nullptr || std::getenv("SR_SHADOWRUN") != nullptr;
++        if (!aside && ((what == 0x51u && srDrawnInto == 0x180u) || (what == 0x52u && srDrawnInto != 0x180u)))
++            return 2;
++        if (what == 0x52u)
++            return 0;
++        static const bool off = std::getenv("SR_CUTOFF") != nullptr;
++        if (off)
++            return 0;
++        SrProgram *program = srProgram(code, generation);
++        if (!program || program->at == -2)
++            return 0;
++        static const bool checks = std::getenv("SR_CUTCHECK") != nullptr; // tests: one group in some is left alone, to see whether its matrix still leads where the program puts its points
++        static uint32_t turn = 0u;
++        if (program->at < 0 || (checks && ++turn % 61u == 0u))
++        {
++            g_srLearns = program;
++            g_srLearnAt = at;
++            g_srLearnMany = std::min(n, 8u);
++            std::memcpy(g_srLearnFrom, p, g_srLearnMany * 16u);
++            return 0;
++        }
++        const SrEye &eye = srEye(vu, program->at);
++        if (!eye.good)
++            return 0;
++        // Which triangles are turned away: four at a time.
++        alignas(16) float x[260], y[260], z[260];
++        alignas(16) uint32_t w[260];
++        for (uint32_t i = 0; i < n; i += 4u)
++        {
++            __m128 a = _mm_loadu_ps(reinterpret_cast<const float *>(p + 16u * i)), b = i + 1u < n ? _mm_loadu_ps(reinterpret_cast<const float *>(p + 16u * i + 16u)) : a;
++            __m128 d = i + 2u < n ? _mm_loadu_ps(reinterpret_cast<const float *>(p + 16u * i + 32u)) : a, e = i + 3u < n ? _mm_loadu_ps(reinterpret_cast<const float *>(p + 16u * i + 48u)) : a;
++            _MM_TRANSPOSE4_PS(a, b, d, e);
++            _mm_store_ps(x + i, a);
++            _mm_store_ps(y + i, b);
++            _mm_store_ps(z + i, d);
++            _mm_store_si128(reinterpret_cast<__m128i *>(w + i), _mm_castps_si128(e));
++        }
++        const uint32_t rounds = (n + 1u) / 4u; // of four triangles, from the third point on
++        uint64_t shown[5] = {}; // a bit for the last point of each triangle; 64 points in each
++        const __m128 ex = _mm_set1_ps(eye.at[0]), ey = _mm_set1_ps(eye.at[1]), ez = _mm_set1_ps(eye.at[2]), none = _mm_setzero_ps();
++        for (uint32_t t = 0, i = 2u; t < rounds; ++t, i += 4u)
++        {
++            const __m128 x0 = _mm_load_ps(x + i - 2), y0 = _mm_load_ps(y + i - 2), z0 = _mm_load_ps(z + i - 2);
++            const __m128 ax = _mm_sub_ps(_mm_loadu_ps(x + i - 1), x0), ay = _mm_sub_ps(_mm_loadu_ps(y + i - 1), y0), az = _mm_sub_ps(_mm_loadu_ps(z + i - 1), z0);
++            const __m128 bx = _mm_sub_ps(_mm_loadu_ps(x + i), x0), by = _mm_sub_ps(_mm_loadu_ps(y + i), y0), bz = _mm_sub_ps(_mm_loadu_ps(z + i), z0);
++            const __m128 nx = _mm_sub_ps(_mm_mul_ps(ay, bz), _mm_mul_ps(az, by)), ny = _mm_sub_ps(_mm_mul_ps(az, bx), _mm_mul_ps(ax, bz)), nz = _mm_sub_ps(_mm_mul_ps(ax, by), _mm_mul_ps(ay, bx));
++            const __m128 side = _mm_add_ps(_mm_add_ps(_mm_mul_ps(nx, _mm_sub_ps(ex, x0)), _mm_mul_ps(ny, _mm_sub_ps(ey, y0))), _mm_mul_ps(nz, _mm_sub_ps(ez, z0)));
++            const __m128i flags = _mm_loadu_si128(reinterpret_cast<const __m128i *>(w + i));
++            const __m128 one = _mm_and_ps(_mm_castsi128_ps(_mm_slli_epi32(flags, 17)), _mm_cmple_ps(side, none)), other = _mm_and_ps(_mm_castsi128_ps(_mm_slli_epi32(flags, 18)), _mm_cmpge_ps(side, none));
++            const uint64_t seen = uint64_t(~_mm_movemask_ps(_mm_or_ps(_mm_or_ps(one, other), _mm_castsi128_ps(_mm_slli_epi32(flags, 16)))) & 15);
++            shown[i >> 6] |= seen << (i & 63u);
++            if ((i & 63u) > 60u)
++                shown[(i >> 6) + 1u] |= seen >> (64u - (i & 63u));
++        }
++        for (uint32_t k = n >> 6, first_ = n & 63u; k < 5u; ++k, first_ = 0u) // nothing beyond the last point
++            shown[k] &= first_ ? (1ull << first_) - 1u : 0ull;
++        uint64_t needs[4];
++        uint32_t m = 0u;
++        for (uint32_t k = 0; k < 4u; ++k)
++        {
++            needs[k] = shown[k] | (shown[k] >> 1 | shown[k + 1u] << 63) | (shown[k] >> 2 | shown[k + 1u] << 62);
++            m += uint32_t(_mm_popcnt_u64(needs[k]));
++        }
++        g_srCutGroups++;
++        g_srCutSeen += n;
++        if (!m)
++        {
++            g_srCutGone++;
++            return 2;
++        }
++        uint8_t *const o = g_srMade;
++        g_srCutLeft += m;
++        if (m + 6u > n && m > n - n / 16u)
++        {
++            made = 0u;
++            g_srCutLeft += n - m;
++            return 0;
++        }
++        uint32_t code_ = (first & 0xFF00FFFFu) | m << 16;
++        std::memcpy(o, &code_, 4u);
++        const uint32_t oWays = 4u + 4u * m, oPoints = oWays + 8u + 4u * m;
++        std::memcpy(o + oWays, from + ways, 8u);
++        o[oWays + 6u] = uint8_t(m);
++        std::memcpy(o + oPoints, from + points, 8u);
++        o[oPoints + 6u] = uint8_t(m);
++        {
++            const uint8_t *const a = from + 4u, *const b = from + ways + 8u;
++            uint8_t *oa = o + 4u, *ob = o + oWays + 8u, *op = o + oPoints + 8u;
++            const __m128i clear = _mm_set_epi32(int(0xFFFF1FFFu), -1, -1, -1), start = _mm_set_epi32(0x8000, 0, 0, 0);
++            for (uint32_t k = 0; k < 4u; ++k)
++                for (uint64_t bits = needs[k]; bits; bits &= bits - 1u, oa += 4, ob += 4, op += 16)
++                {
++                    const uint32_t v = 64u * k + uint32_t(_tzcnt_u64(bits));
++                    std::memcpy(oa, a + 4u * v, 4u);
++                    std::memcpy(ob, b + 4u * v, 4u);
++                    __m128i point = _mm_and_si128(_mm_loadu_si128(reinterpret_cast<const __m128i *>(p + 16u * v)), clear);
++                    if (!(shown[v >> 6] >> (v & 63u) & 1u))
++                        point = _mm_or_si128(point, start);
++                    _mm_storeu_si128(reinterpret_cast<__m128i *>(op), point);
++                }
++        }
++        uint32_t q = oPoints + 8u + 16u * m;
++        std::memcpy(o + q, from + after, length - after);
++        // How many there are is also said to the filling (three for each) and to what goes in front of the results.
++        const uint32_t fill = (t[4] >> 16) & 0xFFu;
++        uint32_t tag;
++        const uint32_t tagAt = length - after - 8u - 16u;
++        std::memcpy(&tag, o + q + tagAt, 4u);
++        if (fill != ((3u * n) & 0xFFu) || (tag & 0x7FFFu) != n)
++        {
++            static bool told = false;
++            if (!told)
++                std::fprintf(stderr, "[cut] another kind of group: %u points, filling %u, front %08x\n", n, fill, tag);
++            told = true;
++            return 0;
++        }
++        o[q + 18u] = uint8_t(3u * m);
++        tag = (tag & ~0x7FFFu) | m;
++        std::memcpy(o + q + tagAt, &tag, 4u);
++        made = q + length - after;
++        return 1;
++    }
++    void srCutTold()
++    {
++        static const bool tells = std::getenv("SR_CUTTELL") != nullptr;
++        if (tells && g_srCutGroups >= 400000u)
++        {
++            std::fprintf(stderr, "[cut] %llu groups, gone %.1f%%, points left %.1f%%\n", (unsigned long long)g_srCutGroups, 100.0 * g_srCutGone / g_srCutGroups, 100.0 * g_srCutLeft / std::max<uint64_t>(g_srCutSeen, 1u));
++            g_srCutGroups = g_srCutSeen = g_srCutLeft = g_srCutGone = 0u;
++        }
++    }
++}
++
+ void PS2Memory::processVIF1Data(uint32_t srcPhys, uint32_t sizeBytes)
+ {
+     if (sizeBytes == 0u || srcPhys >= PS2_RAM_SIZE)
+@@ -299,12 +739,152 @@ void PS2Memory::processVIF1Data(uint32_t srcPhys, uint32_t sizeBytes)
      processVIF1Data(m_rdram + srcPhys, sizeBytes);
  }
  
@@ -4562,7 +5053,7 @@ index a3280a8..d4cffc5 100644
  
      while (pos + 4 <= sizeBytes)
      {
-@@ -335,6 +584,9 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -335,6 +915,9 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              continue;
          }
  
@@ -4572,7 +5063,7 @@ index a3280a8..d4cffc5 100644
          uint32_t cmd;
          memcpy(&cmd, data + pos, 4);
          pos += 4;
-@@ -344,11 +596,16 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -344,11 +927,16 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
          uint8_t num = (cmd >> 16) & 0xFF;
          const bool irq = (cmd & 0x80000000u) != 0u;
  
@@ -4589,7 +5080,35 @@ index a3280a8..d4cffc5 100644
  
          if (opcode == VIF_NOP)
          {
-@@ -477,7 +734,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -420,8 +1008,13 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+                 vif1_regs.tops = (vif1_regs.base + vif1_regs.ofst) & 0x3FFu;
+             vif1_regs.stat ^= (1u << 7); // toggle DBF
+ 
++            // The first run of a shape also gets the program ready for those after it: it is always made, and only its points are kept back.
++            srPointsAside = !srWanted();
+             if (m_vu1MscalCallback)
+                 m_vu1MscalCallback(startPC, runTop, runItop);
++            if (g_srLearns)
++                srLearn(m_vu1Data);
++            srPointsAside = false;
+             continue;
+         }
+         else if (opcode == VIF_MSCNT)
+@@ -438,8 +1031,12 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+                 vif1_regs.tops = (vif1_regs.base + vif1_regs.ofst) & 0x3FFu;
+             vif1_regs.stat ^= (1u << 7); // toggle DBF
+ 
+-            if (m_vu1MscntCallback)
++            static const bool whole = std::getenv("SR_SHADOWRUN") != nullptr; // tests: the others are made as well, and kept back
++            const bool wanted = srWanted();
++            srPointsAside = !wanted;
++            if (m_vu1MscntCallback && (wanted || whole))
+                 m_vu1MscntCallback(runTop, runItop);
++            srPointsAside = false;
+             continue;
+         }
+         else if (opcode == VIF_STMASK)
+@@ -477,7 +1074,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              if (sizeBytes - pos < mpgBytes)
                  break;
  
@@ -4599,7 +5118,32 @@ index a3280a8..d4cffc5 100644
              {
                  uploadMicroMemory(m_vu1Code, PS2_VU1_CODE_SIZE, destAddr, data + pos, mpgBytes);
                  markVU1CodeModified();
-@@ -548,10 +806,14 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -518,6 +1116,24 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+         }
+         else if ((opcode & 0x60) == 0x60)
+         {
++            static bool inside = false;
++            if (opcode == 0x65u && num >= 3u && !inside && m_vu1Data && m_vu1Code)
++            {
++                uint32_t length = 0u, made = 0u;
++                const int does = srCut(data + pos - 4u, sizeBytes - (pos - 4u), m_vu1Data, m_vu1Code, getVU1CodeGeneration(), length, made);
++                if (does)
++                {
++                    if (does == 1)
++                    {
++                        inside = true;
++                        processVIF1Data(g_srMade, made);
++                        inside = false;
++                    }
++                    pos += length - 4u;
++                    srCutTold();
++                    continue;
++                }
++            }
+             uint8_t vn = (opcode >> 2) & 0x3;
+             uint8_t vl = opcode & 0x3;
+             const bool maskEnable = (opcode & 0x10u) != 0u;
+@@ -548,10 +1164,14 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              // STCYCL controls write cycles for UNPACK.
              uint32_t cl = vif1_regs.cycle & 0xFFu;
              uint32_t wl = (vif1_regs.cycle >> 8) & 0xFFu;
@@ -4616,7 +5160,7 @@ index a3280a8..d4cffc5 100644
  
              uint32_t sourceVectorCount = writeVectorCount;
              if (cl < wl)
-@@ -572,7 +834,63 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -572,7 +1192,98 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
  
              const bool zeroExtend = (imm & 0x4000u) != 0u;
  
@@ -4648,7 +5192,19 @@ index a3280a8..d4cffc5 100644
 +                    fill[c] = _mm_load_si128(reinterpret_cast<const __m128i *>(value));
 +                    keep[c] = _mm_load_si128(reinterpret_cast<const __m128i *>(old));
 +                }
-+                for (uint32_t n = 0u, cycle = 0u; n < writeVectorCount; ++n)
++                uint32_t n = 0u;
++                if (wl <= 4u && vuAddr + writeVectorCount <= 0x400u) // in one piece, and a whole number of rounds of it
++                {
++                    __m128i *slot = reinterpret_cast<__m128i *>(vu + vuAddr * 16u);
++                    if (wl == 3u)
++                        for (; n + 3u <= writeVectorCount; n += 3u, slot += 3)
++                        {
++                            _mm_storeu_si128(slot, _mm_blendv_epi8(fill[0], _mm_loadu_si128(slot), keep[0]));
++                            _mm_storeu_si128(slot + 1, _mm_blendv_epi8(fill[1], _mm_loadu_si128(slot + 1), keep[1]));
++                            _mm_storeu_si128(slot + 2, _mm_blendv_epi8(fill[2], _mm_loadu_si128(slot + 2), keep[2]));
++                        }
++                }
++                for (uint32_t cycle = 0u; n < writeVectorCount; ++n)
 +                {
 +                    __m128i *slot = reinterpret_cast<__m128i *>(vu + ((vuAddr + n) & 0x3FFu) * 16u);
 +                    const uint32_t c = std::min(cycle, 3u);
@@ -4660,9 +5216,32 @@ index a3280a8..d4cffc5 100644
 +                    continue;
 +            }
 +
++            {
++                static const bool tells = std::getenv("SR_CUTTELL") != nullptr;
++                if (tells && vn == 3u && vl == 0u && writeVectorCount > 2u && pos + totalBytes <= sizeBytes)
++                {
++                    static uint64_t many[4][2] = {}, all = 0u;
++                    uint32_t fourth;
++                    std::memcpy(&fourth, data + pos + 12u, 4u);
++                    const uint32_t what = (fourth >> 16) >= 0x51u && (fourth >> 16) <= 0x53u ? (fourth >> 16) & 3u : 0u;
++                    many[what][srDrawnInto == 0x180u] += writeVectorCount;
++                    all += writeVectorCount;
++                    if (all > 40000000u)
++                    {
++                        for (int i = 0; i < 4; ++i)
++                            std::fprintf(stderr, "[cut] of the points, kind %d: %.1f%% on the race, %.1f%% on the shadows\n", i, 100.0 * many[i][0] / all, 100.0 * many[i][1] / all);
++                        std::memset(many, 0, sizeof(many));
++                        all = 0u;
++                    }
++                }
++            }
 +            const bool simple = !filling && whole && cl >= wl && (vif1_regs.mode & 3u) == 0u && m_vu1Data && pos + totalBytes <= sizeBytes;
 +            if (simple)
 +            {
++                if (vn == 3u && vl == 0u && writeVectorCount > 2u)
++                {
++                    srPoints(data + pos);
++                }
 +                UnpackJob job{m_vu1Data, data + pos, writeVectorCount, vuAddr, cl, wl, vif1_regs.mask, vif1_regs.row, vif1_regs.col, maskEnable};
 +                if (check)
 +                {
@@ -4681,7 +5260,7 @@ index a3280a8..d4cffc5 100644
              {
                  const uint8_t *srcBase = data + pos;
                  uint32_t srcIndex = 0u;
-@@ -769,6 +1087,30 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -769,6 +1480,30 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                      std::memcpy(m_vu1Data + destOff, lanes, sizeof(lanes));
                  }
              }
@@ -4712,7 +5291,7 @@ index a3280a8..d4cffc5 100644
              pos += totalBytes;
  
              if (pos > sizeBytes)
-@@ -780,4 +1122,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -780,4 +1515,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              continue;
          }
      }
@@ -4721,7 +5300,7 @@ index a3280a8..d4cffc5 100644
 +        serviceInterrupt();
  }
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index 67d8544..4a62af2 100644
+index 67d8544..99c9edb 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 @@ -1,8 +1,12 @@
@@ -4738,29 +5317,83 @@ index 67d8544..4a62af2 100644
  
  #include <algorithm>
  #include <cfenv>
-@@ -73,7 +77,10 @@ void VU1Interpreter::resetScheduler()
-     m_vfWritePipeline = {};
-     m_viWritePipeline = {};
-     m_accWritePipeline = {};
+@@ -66,21 +70,28 @@ VU1Interpreter::VU1Interpreter(Unit unit)
+ 
+ void VU1Interpreter::resetScheduler()
+ {
+-    m_flagPipeline = {};
+     m_fdiv = {};
+     m_efu = {};
+-    m_storePipeline = {};
+-    m_vfWritePipeline = {};
+-    m_viWritePipeline = {};
+-    m_accWritePipeline = {};
 -    m_xgkick = {};
+-    m_vfReady = {};
+-    m_viReady = {};
+-    m_accReady = {};
+-    m_vfLatestWrite = {};
+-    m_viLatestWrite = {};
+-    m_accLatestWrite = {};
+-    m_nextWriteSequence = 0;
++    if (m_scoreboardUsed)
++    {
++        m_scoreboardUsed = false;
++        m_flagPipeline = {};
++        m_storePipeline = {};
++        m_vfWritePipeline = {};
++        m_viWritePipeline = {};
++        m_accWritePipeline = {};
++        m_vfReady = {};
++        m_viReady = {};
++        m_accReady = {};
++        m_vfLatestWrite = {};
++        m_viLatestWrite = {};
++        m_accLatestWrite = {};
++        m_nextWriteSequence = 0;
++    }
 +    m_xgkick.sourceAddress = m_xgkick.totalBytes = m_xgkick.copiedBytes = 0u; // the 64 KiB buffer itself needs no clearing
 +    m_xgkick.currentTagEnd = m_xgkick.cycleCredit = 0u;
 +    m_xgkick.issueCycle = 0u;
 +    m_xgkick.active = m_xgkick.currentTagEop = false;
-     m_vfReady = {};
-     m_viReady = {};
-     m_accReady = {};
-@@ -914,14 +921,21 @@ void VU1Interpreter::progressXgkick()
+     m_efuResourceReady = 0;
+     m_workingClip = m_state.clip;
+     m_viBranchBackupValue = 0;
+@@ -914,14 +925,45 @@ void VU1Interpreter::progressXgkick()
      }
  }
  
 +int srNoGs();
++// Speed Racer port: the points now worked out are not for this picture (ps2_vif1_interpreter.cpp). What else the program sends goes on its way.
++bool srPointsAside = false;
++static bool srHasPoints(const uint8_t *packet, uint32_t size)
++{
++    if (size < 16u)
++        return false;
++    uint64_t lo, hi;
++    std::memcpy(&lo, packet, 8);
++    std::memcpy(&hi, packet + 8, 8);
++    const uint32_t n = uint32_t(lo >> 60) ? uint32_t(lo >> 60) : 16u;
++    for (uint32_t i = 0; i < n; ++i)
++    {
++        const uint32_t reg = uint32_t(hi >> (i * 4u)) & 15u;
++        if (reg == 4u || reg == 5u || reg == 12u || reg == 13u)
++            return true;
++    }
++    return false;
++}
++
  void VU1Interpreter::finishXgkick()
  {
      if (!m_xgkick.active)
          return;
  
 +    if (srVuCapture(this, m_xgkick.packet.data(), m_xgkick.totalBytes))
++    {
++        m_xgkick.active = false;
++        return;
++    }
++    if (srPointsAside && srHasPoints(m_xgkick.packet.data(), m_xgkick.totalBytes))
 +    {
 +        m_xgkick.active = false;
 +        return;
@@ -4772,7 +5405,7 @@ index 67d8544..4a62af2 100644
          m_activeGs->processGIFPacket(m_xgkick.packet.data(), m_xgkick.totalBytes);
      m_xgkick.active = false;
  }
-@@ -1607,6 +1621,8 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
+@@ -1607,6 +1649,8 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
      m_state.vf[0][1] = 0.0f;
      m_state.vf[0][2] = 0.0f;
      m_state.vf[0][3] = 1.0f;
@@ -4781,7 +5414,7 @@ index 67d8544..4a62af2 100644
      run(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
  }
  
-@@ -1630,6 +1646,11 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1630,6 +1674,12 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
      m_activeVuDataSize = dataSize;
      m_activeGs = &gs;
      m_activeMemory = memory;
@@ -4790,6 +5423,7 @@ index 67d8544..4a62af2 100644
 +        srVuFastRun(this, vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
 +        return;
 +    }
++    m_scoreboardUsed = true;
  
      const int previousRoundingMode = std::fegetround();
      const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;

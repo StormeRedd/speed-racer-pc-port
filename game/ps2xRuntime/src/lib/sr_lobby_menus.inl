@@ -354,9 +354,10 @@
     }
     int castAt(const std::string &id) { int count; const Pilot *const all = pilots(count); const auto &cast = castOf(); for (size_t i = 0; i < cast.size(); ++i) if (cast[i] < count && all[cast[i]].car == id) return int(i); return 0; }
     uint32_t coatOf(int car) { if (!srgarage::ready()) return 0; uint32_t c = 0; for (int k = 2; k >= 0; --k) if (g_saved[k].used && g_saved[k].car == car) c = g_saved[k].paint; if (g_coat) for (const Saved &o : g_saved) if (o.used && o.car == g_last && o.car == car && o.paint == g_coat) c = g_coat; return c; }
-    void standing(int spot, int n, float x, float low, float w, float seen, float mirror) // a car, with the person's own paint if it has one
+    uint32_t standsIn(int n, bool newer) { return !srgarage::ready() ? 0u : newer && srgarage::versions(n) ? coatOf(n) | srgarage::kV2 : dressed(n, coatOf(n)); }
+    void standing(int spot, int n, float x, float low, float w, float seen, float mirror, bool newer = false, bool plain = false) // a car, with the person's own paint if it has one; newer: its other version, whatever the person chose
     {
-        const uint32_t coat = coatOf(n); if (!coat) { srpaint::stand(32 + n, x, low, w, false, seen, mirror); return; }
+        const uint32_t coat = plain ? 0u : standsIn(n, newer); if (!coat) { srpaint::stand(32 + n, x, low, w, false, seen, mirror); return; }
         const float k = w / 1222.0f; srgarage::show(spot, n, coat, srgarage::Beside, 0, x - 650 * k, low - 708 * k, 1300 * k, 761 * k, seen, false, 1300.0f);
     }
     void rates(const Pilot &a, float x, float y, float step, float wide)
@@ -366,7 +367,7 @@
     }
     void who(const Pilot &a, int n, bool shut)
     {
-        const Slide s(-260, 0, std::min(in(2), chosen(0.24))); fitted(X0 + 40, 226, a.name, 46, edge(280) - X0 - 90, kWhite, Slanted, 'l', true); fitted(X0 + 18, 296, a.model, 26, edge(330) - X0 - 90, g_th->vl, Slanted, 'l', true); team(n, X0 + 12, 356, 210); if (shut) { lock(X0 + 296, 392, 44); aside(X0 + 262, 460, T("Ainda fechado: abre quando voc\u00EA avan\u00E7a no jogo"), 18, 380, 30, kWhite); }
+        const Slide s(-260, 0, std::min(in(2), chosen(0.24))); fitted(X0 + 40, 226, a.name, 46, edge(280) - X0 - 90, kWhite, Slanted, 'l', true); fitted(X0 + 18, 296, modelOf(n, dressed(n, 0)), 26, edge(330) - X0 - 90, g_th->vl, Slanted, 'l', true); team(n, X0 + 12, 356, 210); if (shut) { lock(X0 + 296, 392, 44); aside(X0 + 262, 460, T("Ainda fechado: abre quando voc\u00EA avan\u00E7a no jogo"), 18, 380, 30, kWhite); }
     }
     std::string g_takes[2]; // whom each of the two has under their hand
     void carsMenu(const Place &p)
@@ -382,12 +383,13 @@
             for (int pass = 0; pass < 2; ++pass) for (int i = 0; i < many; ++i) { const float d = std::remainder(float(i) - at, float(many)), a = std::abs(d); if (a > 4.4f || (a < 0.5f) != (pass == 1)) continue; const float near_ = std::max(0.0f, 1.0f - a), size = 68 + 40 * near_, x = 1420 + 86.0f * d + (d > 0 ? 1.0f : d < 0 ? -1.0f : 0.0f) * 14.0f * std::min(1.0f, a), seen = std::clamp(4.4f - a, 0.0f, 1.0f); if (near_ > 0.4f) disc(x, 994, size / 2 + 7, t.v1, kPure, 3); visage(cast[size_t(i)], x - size / 2, 994 - size / 2, size, seen * (lockedAt(open, i) ? 0.35f : 0.55f + 0.45f * near_)); if (lockedAt(open, i)) lock(x - 11, 980, 22); }
             const float m = 3.0f * float(std::sin(now() * 6.0)); chevron(1008 - m, 994, 13, kPure, true); chevron(1822 + m, 994, 13);
         }
-        keysOf();
+        { const Slide s(0, 110, in(7)); float x = 56; x += button(x, 1002, T("Voltar"), Back) + 26; x += button(x, 1002, T("Confirmar"), Ok) + 26; if (srgarage::versions(n)) button(x, 1002, T("Vers\u00F5es"), Version, 'l', kPurple); }
+        versionPanel(n, coatOf(n));
     }
     void sureMenu(const Place &p)
     {
         const auto facts = split(p.facts); const int player = std::max(1, std::atoi(facts[0].c_str())), n = castOf()[size_t(castAt(g_takes[player == 2].empty() ? p.driver : g_takes[player == 2]))]; const bool two = facts.size() > 2 && facts[2] == "1", first = two && player == 1; int count; const Pilot *const all = pilots(count); const Theme &t = two && player == 2 ? kThBlue : kThRed; backOf(t); srglobe::Look l; l.x = 1450; l.y = 430; l.r = 300; srglobe::want(l); srglobe::draw({}); bright(26, 53, edge(500) + 60, rightEdge(), 60, 860, {255, 220, 210, 210}); ground(872, 0); srglobe::side();
-        const float a = in(1), b = in(2); ringLight(1500, 962, 460, 58); srpaint::glow(1500, 660, 540, 420, faded(t.gl, 0.34f)); const uint32_t coat = coatOf(n); const float w = 860, x = 1520 + 300 * (1 - b); if (coat) { const float k = w / 1140.0f; srgarage::show(45, n, coat, srgarage::Front, 0, x - 800 * k, 992 - 900 * k, 1600 * k, 900 * k, b, false, 1600.0f); } else srpaint::stand(72 + n, x, 992, w * 0.92f, false, b, 0.18f);
+        const float a = in(1), b = in(2); ringLight(1500, 962, 460, 58); srpaint::glow(1500, 660, 540, 420, faded(t.gl, 0.34f)); const uint32_t coat = srgarage::ready() ? dressed(n, coatOf(n)) : 0u; const float w = 860, x = 1520 + 300 * (1 - b); if (coat) { const float k = w / 1140.0f; srgarage::show(45, n, coat, srgarage::Front, 0, x - 800 * k, 992 - 900 * k, 1600 * k, 900 * k, b, false, 1600.0f); } else srpaint::stand(72 + n, x, 992, w * 0.92f, false, b, 0.18f);
         const float tall = 760, wide = float(all[n].width) / 820.0f * tall; srpaint::glow(1010, 560, 290, 500, {80, 130, 255, 90}); srpaint::stand(n, 1010 - 180 * (1 - a), 1000 + 1.5f * float(std::sin(now() * 1.7)), wide, false, a, 0.14f);
         named(two ? F("JOGADOR {0}: TUDO CERTO?", player) : std::string(T("TUDO CERTO?")), T("\u00C9 com este piloto que voc\u00EA vai correr"), 968); who(all[n], n, false); { const Slide s(-320, 0, in(3)); rates(all[n], X0 + 96, 626, 58, 190); }
         const Slide s(0, 160, in(4)); plank(X0 + 30, 884, 470, 84, true); fitted(X0 + 281, 910, first ? T("AGORA O JOGADOR 2") : T("CORRER"), 32, 430, kWhite, Slanted, 'c', true); arrows(X0 + 514, 884, 66, 84); keysOf(T("Trocar piloto"), T("Confirmar"), 1006);
@@ -455,7 +457,10 @@
         for (int k = 0; k < 2; ++k) { const std::string n = T(k ? "Pr\u00F3ximo" : "Anterior"); const float c = both, tw = srpaint::width(n, c), W = tw + 100; plate(X, by + 6, W, 46); keycap(k ? X + W - 55 : X + 20, by + 12, 38, 34, k ? ">" : "<"); text(k ? X + 28 : X + 70, by + 29 - c / 2, n, c); X += W + 14; }
     }
     // --- which of them stands now
-    int g_loadCar = -1, g_loadTrack = -1; std::string g_loadHow; unsigned g_loadsWere = 0; bool g_tipped = false, g_loadCup = false, g_learning = false; // the page while the game loads
+    int g_loadCar = -1, g_loadTrack = -1; std::string g_loadHow; unsigned g_loadsWere = 0; bool g_tipped = false, g_loadNew = false, g_loadPlain = false, g_loadCup = false, g_learning = false; // the page while the game loads
+    // Out of a race any car stands there, once its new version, once as it came. That page is short: the car is chosen before it, and made ready while the race is paused.
+    int g_nextCar = -1; bool g_nextNew = false;
+    void foresee() { static bool turn = true; if (g_nextCar >= 0) return; g_nextCar = int(unsigned(now() * 1000.0) % 25u); g_nextNew = turn; turn = !turn; }
     void loadMenu(const Place &p)
     {
         const bool race = g_loadTrack >= 0; const Theme &t = race ? kThBlue : g_learning ? kThTeal : kThRed; const float a = in(1), b = in(2);
@@ -463,7 +468,7 @@
         else { backOf(t, 0.62f, false); srglobe::Look l; l.x = g_tipped ? 470.0f : 960.0f; l.y = 500; l.r = 330; srglobe::want(l); srglobe::draw({}); ground(850); }
         bright(26, 77, leftEdge(), rightEdge(), 300, 940, {190, 225, 255, 210});
         const float cx = g_tipped ? 470.0f : 960.0f; static float at = 960.0f; if (since(g_sceneAt, 0, 0.05) < 1) at = 960.0f; ease(at, cx, 7.0f); const float w = g_tipped ? 760.0f : 980.0f; static float wide = 980.0f; if (since(g_sceneAt, 0, 0.05) < 1) wide = 980.0f; ease(wide, w, 7.0f);
-        ringLight(at, 868, wide * 0.52f, wide * 0.066f); srpaint::glow(at, 680, wide * 0.6f, 300, faded(t.gl, 0.34f)); standing(44, g_loadCar, at + 420 * (1 - b) + 3.0f * float(std::sin(now() * 7.0)), 908 + 1.5f * float(std::sin(now() * 23.0)), wide, b, 0.2f);
+        ringLight(at, 868, wide * 0.52f, wide * 0.066f); srpaint::glow(at, 680, wide * 0.6f, 300, faded(t.gl, 0.34f)); standing(44, g_loadCar, at + 420 * (1 - b) + 3.0f * float(std::sin(now() * 7.0)), 908 + 1.5f * float(std::sin(now() * 23.0)), wide, b, 0.2f, g_loadNew, g_loadPlain);
         named(race ? std::string(kTracks[g_loadTrack]) : std::string(T(g_loadCup ? "Campeonato" : g_learning ? "Tutorial" : "Carregando...")), race ? g_loadHow : std::string(), 1500); if (race) { const Slide s(320, 0, a); track(g_loadTrack, 1640, 40, 230); }
         {
             // The load itself, whose length nobody knows: lights that run.
@@ -577,7 +582,8 @@
         if (s != KNone && s != KLoad) g_learning = s == KLessons || (s == KPause && p.window[1] == 'u');
         if (s == KLoad && g_skin != KLoad)
         {
-            const auto facts = split(g_skinPlace.facts); const bool goes = g_skin == KSure; g_loadCup = goes && facts.size() > 1 && facts[1] == "Championship"; g_loadTrack = goes && facts.size() > 1 && facts[1] != "Championship" ? trackAt(p) : -1; g_loadCar = goes ? castOf()[size_t(castAt(g_takes[0].empty() ? p.driver : g_takes[0]))] : g_learning ? 0 : int(unsigned(now() * 1000.0) % 25u);
+            const auto facts = split(g_skinPlace.facts); const bool goes = g_skin == KSure; g_loadCup = goes && facts.size() > 1 && facts[1] == "Championship"; g_loadTrack = goes && facts.size() > 1 && facts[1] != "Championship" ? trackAt(p) : -1; g_loadCar = goes ? castOf()[size_t(castAt(g_takes[0].empty() ? p.driver : g_takes[0]))] : g_learning ? 0 : -1; g_loadNew = g_loadPlain = false;
+            if (g_loadCar < 0) { foresee(); g_loadCar = g_nextCar; g_loadNew = g_nextNew; g_nextCar = -1; const uint32_t c_ = standsIn(g_loadCar, g_loadNew); g_loadPlain = c_ && !srgarage::there(44, g_loadCar, c_); if (g_loadPlain) g_loadNew = false; std::fprintf(stderr, "[menu] loading shows %d%s%s\n", g_loadCar, g_loadNew ? ", new" : "", g_loadPlain ? ", its picture" : ""); } // not ready: its picture, which always is
             const char c = p.length.empty() ? 's' : char(std::tolower(p.length[0])); g_loadHow = std::string(T(c == 'm' ? "M\u00E9dio" : c == 'l' ? "Longo" : "Curto")) + (p.way == "reverse" ? std::string(", ") + T("ao contr\u00E1rio") : std::string());
         }
         if (tips && !g_tipped) g_selAt = now(); g_tipped = tips;
@@ -592,7 +598,7 @@
         static double opened = 0.0; static bool open = false; if (own != open) { open = own; opened = now(); }
         g_skinPlace = p; g_dressed = s != KNone; static double learnt = 0.0; static bool learns = false; if (taught != learns) { learns = taught; learnt = now(); }
         if (s == KNone) { if (!own && !taught) return false; srpaint::begin(width, height); if (taught) { g_th = &kThTeal; adviceBox(p, 200, 196, 1520, 690, false, float(since(learnt, 0.0, 0.25))); } if (own) question(p, float(since(opened, 0.0, 0.16))); srpaint::end(); return true; }
-        srpaint::begin(width, height); if (s != KTitle) srpaint::near(0); paintSkin(s, p);
+        srpaint::begin(width, height); if (s != KTitle) srpaint::near(0); paintSkin(s, p); if (s == KPause) { foresee(); standing(44, g_nextCar, 9000, 9000, 980, 1, 0, g_nextNew); }
         static double asked = 0.0; static bool was = false; if (asks != was) { was = asks; asked = now(); }
         if (asks) { const float q = float(since(asked, 0.0, 0.16)); veil(static_cast<unsigned char>(168 * q)); srpaint::held(0, 60 * (1 - q), 0, 0.0745f, 0.086f, 0.042f, 0.072f, q); }
         if (own) question(p, float(since(opened, 0.0, 0.16)));

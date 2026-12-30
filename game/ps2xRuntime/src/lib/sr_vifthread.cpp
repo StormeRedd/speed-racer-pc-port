@@ -194,14 +194,24 @@ namespace srvif
             report();
     }
 
-    std::vector<uint8_t> buffer()
+    // The pool is kept in order of size. Memory that is new costs more to touch than to copy into, so the big
+    // ones must survive: a full pool lets go of its smallest.
+    std::vector<uint8_t> buffer(size_t wanted)
     {
-        std::lock_guard<std::mutex> lock(g_poolLock);
-        if (g_pool.empty())
-            return {};
-        // the biggest one: transfers of a frame differ little
-        std::vector<uint8_t> out = std::move(g_pool.back());
-        g_pool.pop_back();
+        std::vector<uint8_t> out;
+        {
+            std::lock_guard<std::mutex> lock(g_poolLock);
+            if (!g_pool.empty())
+            {
+                auto at = g_pool.begin();
+                while (at + 1 != g_pool.end() && at->capacity() < wanted)
+                    ++at;
+                out = std::move(*at);
+                g_pool.erase(at);
+            }
+        }
+        if (out.capacity() < wanted)
+            out.reserve(wanted + wanted / 4u);
         return out;
     }
 
@@ -210,13 +220,16 @@ namespace srvif
         if (used.capacity() == 0u)
             return;
         used.clear();
+        std::vector<uint8_t> gone; // let go of outside the lock
         std::lock_guard<std::mutex> lock(g_poolLock);
-        if (g_pool.size() >= 64u)
-            return;
-        // kept in order of size, so that buffer() hands out the biggest
         auto at = g_pool.begin();
         while (at != g_pool.end() && at->capacity() < used.capacity())
             ++at;
         g_pool.insert(at, std::move(used));
+        if (g_pool.size() > 32u)
+        {
+            gone = std::move(g_pool.front());
+            g_pool.erase(g_pool.begin());
+        }
     }
 }

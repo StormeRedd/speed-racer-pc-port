@@ -3,9 +3,11 @@
 #include "sr_disc.h"
 #include "gs/sr_gpu.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <mutex>
 
@@ -157,7 +159,8 @@ namespace
         {
             const std::string name = words(), from = words();
             const uint32_t sumBefore = number(), before = number(), sumAfter = number(), after = number(), steps = number();
-            const Bytes old = from.empty() ? Bytes() : original(from);
+            Bytes old; // "one|two": the two of them, one after the other
+            for (size_t a = 0; !from.empty() && a <= from.size();) { const size_t b = std::min(from.find('|', a), from.size()); const Bytes part = original(from.substr(a, b - a)); old.insert(old.end(), part.begin(), part.end()); a = b + 1; }
             Bytes now;
             good = good && old.size() == before && crc(old) == sumBefore && after < (16u << 20);
             for (uint32_t i = 0; good && i < steps; ++i)
@@ -313,9 +316,18 @@ namespace
         srdisc::Part part;
         std::string zipName, mapName;
         srmods::Tail zip, map;
-        struct Kind { std::string name; Bytes data[2]; size_t at = 0; };
+        struct Kind { std::string name; Bytes data[3]; size_t at = 0; int car = 0; }; // the third: the new one as the other drivers have it, with fewer points
         std::vector<Kind> kinds;
-        bool on = false;
+        std::vector<Kind> cars; // the cars that have another version: the two of each file, as long as the longer one
+        bool on = false; std::array<uint8_t, 25> newer{}; // which of the three
+        // Which car a file is of: its folder has the number the makers gave it.
+        static int carOf(const std::string &name)
+        {
+            static constexpr int folder[25] = {1, 2, 3, 4, 5, 12, 6, 7, 8, 13, 10, 14, 11, 17, 19, 15, 20, 21, 22, 23, 18, 16, 24, 9, 25};
+            const size_t at = name.find("/models/v"); if (at == std::string::npos) return -1; const int n = std::atoi(name.c_str() + at + 9);
+            for (int i = 0; i < 25; ++i) if (folder[i] == n) return i;
+            return -1;
+        }
 
         Mods()
         {
@@ -361,6 +373,28 @@ namespace
                     kinds.push_back({name, {std::move(was), std::move(data)}, 0});
                 }
             }
+            for (const wchar_t *const dat : {L"mach6v2.dat", L"carros-v2.dat"})
+            {
+                std::map<std::string, Bytes> other; if (!patch(original, srcfg::home() / L"moderno" / dat, other)) continue;
+                const Originals first(original);
+                for (auto &[name, data] : other)
+                {
+                    const int car = carOf(name); Bytes was = files.count(name) ? files[name] : first(name);
+                    if (was.empty() || car < 0) continue;
+                    const size_t n = std::max(was.size(), data.size());
+                    was.resize(n, 0); data.resize(n, 0);
+                    files[name] = was;
+                    cars.push_back({name, {std::move(was), std::move(data), {}}, 0, car});
+                }
+            }
+            if (std::map<std::string, Bytes> other; patch(original, srcfg::home() / L"moderno" / L"carros-v2-outros.dat", other))
+                for (Kind &k : cars)
+                {
+                    const auto found = other.find(k.name); if (found == other.end()) continue;
+                    const size_t n = std::max(k.data[0].size(), found->second.size()); k.data[2] = std::move(found->second);
+                    for (Bytes &d : k.data) d.resize(n, 0);
+                    files[k.name] = k.data[0];
+                }
             if (srgpu::on())
             {
                 int moved = 0;
@@ -388,6 +422,13 @@ namespace
                 const auto found = std::search(zip.bytes.begin(), zip.bytes.end(), d.begin(), d.end());
                 k.at = found == zip.bytes.end() ? 0 : size_t(found - zip.bytes.begin());
             }
+            for (Kind &k : cars) // these are longer than one block of the packing: the place of the first, which is enough. The name stands right before it
+            {
+                const Bytes &d = k.data[0]; const size_t n = std::min<size_t>(d.size(), 65535u); const Bytes name(k.name.begin(), k.name.end());
+                const auto found = std::search(zip.bytes.begin(), zip.bytes.end(), std::boyer_moore_horspool_searcher(name.begin(), name.end())); const size_t at = size_t(found - zip.bytes.begin()) + k.name.size() + 5u;
+                k.at = found != zip.bytes.end() && at + n <= zip.bytes.size() && std::equal(d.begin(), d.begin() + ptrdiff_t(n), zip.bytes.begin() + ptrdiff_t(at)) ? at : 0;
+            }
+            std::erase_if(cars, [](const Kind &k) { return !k.at; });
             part = original.part;
             on = correctMap();
             std::fprintf(stderr, "[mods] %zu files changed, %zu KB, %s\n", files.size(), zip.bytes.size() >> 10, on ? "on" : "NOT USED: no room on the disc");
@@ -443,6 +484,26 @@ namespace srmods
         std::fprintf(stderr, "[mods] physics %s for the next race, %d cars\n", better ? "improved" : "original", n);
     }
 
+    // The other version of a car. The game asks for the file of a car when a race is loaded: whoever drives it then decides which of the two it gets.
+    static std::mutex g_carLock;
+    static std::atomic<int (*)(int)> g_asks{nullptr};
+    bool versions(int car) { const Mods &m = mods(); if (!m.on) return false; for (const Mods::Kind &k : m.cars) if (k.car == car) return true; return false; }
+    void asks(int (*newer)(int)) { g_asks = newer; }
+    bool newer(int car) { return car >= 0 && car < 25 && mods().newer[size_t(car)] != 0; }
+    static void turn(Mods &m, int car, int newer) // with the lock
+    {
+        if (m.newer[size_t(car)] == newer) return;
+        m.newer[size_t(car)] = uint8_t(newer);
+        for (const Mods::Kind &k : m.cars)
+        {
+            if (k.car != car) continue;
+            const Bytes &d = k.data[newer == 2 && k.data[2].empty() ? 1 : newer];
+            for (size_t from = 0, to = k.at; from < d.size(); from += 65535u, to += 65535u + 5u)
+                std::memcpy(m.zip.bytes.data() + to, d.data() + from, std::min<size_t>(65535u, d.size() - from));
+        }
+        std::fprintf(stderr, "[mods] car %d: %s version\n", car, newer == 2 ? "the new, as others see it," : newer ? "the new" : "the first");
+    }
+
     uint64_t packageStart()
     {
         static const uint64_t start = [] {
@@ -491,7 +552,7 @@ namespace srmods
 
     bool read(uint64_t place, uint8_t *out, size_t bytes)
     {
-        const Mods &m = mods();
+        Mods &m = mods();
         if (!m.on || place < m.part.offset || place >= m.part.offset + m.zip.size)
             return false;
         const uint64_t offset = place - m.part.offset;
@@ -505,6 +566,14 @@ namespace srmods
             std::lock_guard<std::mutex> held(lock);
             if (!file || _fseeki64(file, int64_t(place), SEEK_SET) != 0 || std::fread(out, 1, first, file) != first)
                 return false;
+        }
+        std::unique_lock<std::mutex> held(g_carLock, std::defer_lock);
+        if (bytes > first && !m.cars.empty())
+        {
+            held.lock();
+            const uint64_t from = offset + first - m.zip.from, to = from + bytes - first;
+            for (const Mods::Kind &k : m.cars)
+                if (k.at >= from && k.at < to) { if (const auto newer = g_asks.load()) turn(m, k.car, newer(k.car)); }
         }
         if (bytes > first)
             std::memcpy(out + first, m.zip.bytes.data() + (offset + first - m.zip.from), bytes - first);

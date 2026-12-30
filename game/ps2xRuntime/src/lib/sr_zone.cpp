@@ -14,18 +14,18 @@ namespace
 {
     std::atomic<float> g_strength{0.0f}, g_jolt{0.0f}, g_pressed{0.0f}, g_closed{0.0f}, g_home{0.0f}, g_hard{0.0f}; std::atomic<uint32_t> g_knocks{0u};
     std::atomic<uint32_t> g_begun{0u}, g_ended{0u};
-    uint32_t word(const uint8_t *ram, uint32_t a) { uint32_t v = 0u; if (a >= 0x100000u && a < 0x1FFFFFCu) std::memcpy(&v, ram + (a & ~3u), 4); return v; }
+    uint32_t word(const uint8_t *ram, uint32_t a) { uint32_t v = 0u; if (a >= 0x100000u && a < 0x3FFFFFCu) std::memcpy(&v, ram + (a & ~3u), 4); return v; }
     float real(const uint8_t *ram, uint32_t a) { const uint32_t v = word(ram, a); float f; std::memcpy(&f, &v, 4); return f; }
-    void put(uint8_t *ram, uint32_t a, float f) { if (a >= 0x100000u && a < 0x1FFFFFCu) std::memcpy(ram + (a & ~3u), &f, 4); }
+    void put(uint8_t *ram, uint32_t a, float f) { if (a >= 0x100000u && a < 0x3FFFFFCu) std::memcpy(ram + (a & ~3u), &f, 4); }
 
     // The game takes the scenery away while the fourth boost lasts, and draws white lines in its place.
     struct Scene { uint32_t race = 0u; int wait = 0; std::vector<uint32_t> scenery; uint32_t lines = 0u; bool held = false; } g_scene;
     void find(const uint8_t *ram)
     {
         g_scene.scenery.clear(); g_scene.lines = 0u;
-        for (uint32_t a = 0x600000u; a < 0x1FFFF00u; a += 4u)
+        for (uint32_t a = 0x600000u; a < 0x3FFFF00u; a += 4u)
             if (word(ram, a) == 0x5E2DF0u)
-                if (const uint32_t text = word(ram, a + 8u); text >= 0x600000u && text < 0x1FFFF00u)
+                if (const uint32_t text = word(ram, a + 8u); text >= 0x600000u && text < 0x3FFFF00u)
                 {
                     if (std::memcmp(ram + text, "SceneNode", 10) == 0 && !(ram[a + 0xC4u] & 1u)) g_scene.scenery.push_back(a);
                     else if (std::memcmp(ram + text, "speed_lines", 12) == 0) g_scene.lines = a;
@@ -143,7 +143,7 @@ void srPicture(uint8_t *ram, uint32_t at)
     {
         static std::string before; std::string now;
         for (uint32_t i = 0; i < 0x90u; i += 4u) { char t[24]; if (i < 0x10u || i == 124u) std::snprintf(t, sizeof t, " %x", word(ram, at + i)); else std::snprintf(t, sizeof t, " %.2f", real(ram, at + i)); now += t; }
-        if (now != before) std::fprintf(stderr, "[picture] at %x level %u left %.2f 4A1 %u 4A5 %u:%s\n", at, word(ram, body + 0x41Cu), real(ram, body + 0x530u), ram[(body + 0x4A1u) & 0x1FFFFFFu], ram[(body + 0x4A5u) & 0x1FFFFFFu], now.c_str());
+        if (now != before) std::fprintf(stderr, "[picture] at %x level %u left %.2f 4A1 %u 4A5 %u:%s\n", at, word(ram, body + 0x41Cu), real(ram, body + 0x530u), ram[(body + 0x4A1u) & 0x3FFFFFFu], ram[(body + 0x4A5u) & 0x3FFFFFFu], now.c_str());
         before = now;
     }
     if (!list || !body) return;
@@ -155,7 +155,7 @@ void srPicture(uint8_t *ram, uint32_t at)
     for (uint32_t i = 0, n = std::min(word(ram, word(ram, race + 0x140u) + 0xCu), 8u); i < n; ++i)
     {
         const uint32_t c = word(ram, list + i * 4u), b = word(ram, c + 0x7Cu);
-        zone = zone || ((ram[(c + 0x4B0u) & 0x1FFFFFFu] & 0x40u) && word(ram, b + 0x41Cu) == 4u);
+        zone = zone || ((ram[(c + 0x4B0u) & 0x3FFFFFFu] & 0x40u) && word(ram, b + 0x41Cu) == 4u);
     }
     if (zone || g_scene.held)
     {

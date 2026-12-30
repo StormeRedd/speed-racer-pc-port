@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  120 FPS &nbsp;•&nbsp; Dynamic weather &nbsp;•&nbsp; New menus &nbsp;•&nbsp; Paint your car &nbsp;•&nbsp; Online for 8 players
+  120 FPS &nbsp;•&nbsp; Dynamic weather &nbsp;•&nbsp; New menus &nbsp;•&nbsp; 25 V2 cars &nbsp;•&nbsp; Paint your car &nbsp;•&nbsp; Online for 8 players
 </p>
 
 <p align="center"><b><a href="https://github.com/StormeRedd/speed-racer-pc-port/releases/latest">⬇️ Download for Windows</a></b> &nbsp;•&nbsp; <a href="README.pt-BR.md">Leia em português</a></p>
@@ -33,7 +33,7 @@ The program is the game's own code converted for PC; everything else comes from 
 |---|---|
 | 60 or 120 FPS, high resolution, ultrawide | New menus (it uses the original ones) |
 | Rain, snow, night and fog | Online play |
-| Improved handling and new sounds | Car painting |
+| Improved handling and new sounds | V2 cars and car painting |
 | Single player and split screen | HD textures |
 
 ## ✨ Features
@@ -70,6 +70,14 @@ The program is the game's own code converted for PC; everything else comes from 
 |---|---|
 | ![Rain](docs/rain.jpg) | ![Menus](docs/menus.jpg) |
 
+### 🏎️ V2 cars (new in 3.1)
+- A futuristic **V2 of each of the 25 cars**, chosen beside the original; the original is still there
+- LEDs, lit wheels, light under the car, turbo flames, and light trails when braking and boosting
+- Each V2 has its own driver, steering wheel and sounds
+- Works alone, on split screen and online, where everybody sees it
+
+![V2 cars](docs/v2-cars.jpg)
+
 ### 🎨 Your car
 - Paint **any of the 25 cars**: body, stripes, finish, number and drawings, on both sides
 - Save three favourites and use them online or alone
@@ -98,14 +106,14 @@ The program is the game's own code converted for PC; everything else comes from 
 
 | Folder | What it is |
 |---|---|
-| `game/` | The port's own code: online, weather, physics, menus, paint, sound, input, settings |
+| `game/` | The port's own code: online, weather, physics, menus, V2 cars, paint, sound, input, settings |
 | `launcher/` | The launcher (C#, WPF) |
 | `gpu/` | The bridge to paraLLEl-GS, HD textures, reflections and car paint |
 | `patches/` | The changes made to PS2Recomp and paraLLEl-GS |
 | `config/` | The recompiler's configuration for SLUS-21812 |
 | `tools/` | Scripts that translate the vector unit programs from your own disc |
 
-Left out on purpose: everything made from the game itself (the translated game code, HD textures, menu pictures, voices and music) and the online server.
+Left out on purpose: everything made from the game itself (the translated game code, HD textures, menu pictures, car models and paint, voices and music) and the online server.
 
 ## Building
 

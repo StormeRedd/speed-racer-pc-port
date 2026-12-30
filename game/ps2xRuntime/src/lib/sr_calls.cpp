@@ -16,8 +16,8 @@ namespace
     bool g_running = false, g_again = false;
     uint32_t g_back = 0u;
 
-    uint32_t word(const uint8_t *rdram, uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x1FFFFFCu), 4); return v; }
-    void put(uint8_t *rdram, uint32_t a, uint32_t v) { std::memcpy(rdram + (a & 0x1FFFFFCu), &v, 4); }
+    uint32_t word(const uint8_t *rdram, uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x3FFFFFCu), 4); return v; }
+    void put(uint8_t *rdram, uint32_t a, uint32_t v) { std::memcpy(rdram + (a & 0x3FFFFFCu), &v, 4); }
 
     // What makes each kind of blow (it asks the game for the memory).
     uint32_t maker(uint32_t kind)
@@ -35,7 +35,7 @@ namespace
         if (c.part == 1)
         {
             const uint32_t blow = GPR_U32(ctx, 2);
-            if (blow >= 0x100000u && blow < 0x2000000u)
+            if (blow >= 0x100000u && blow < 0x4000000u)
             {
                 uint32_t points; std::memcpy(&points, &c.points, 4);
                 put(rdram, blow + 0xCu, points);
@@ -57,6 +57,7 @@ namespace
             SET_GPR_U32(ctx, 31, g_back);
             SET_GPR_U32(ctx, 4, c.a0);
             SET_GPR_U32(ctx, 5, c.a1);
+            if (c.part == 0 && c.kind == 1u) ctx->f[12] = c.points;
             if (c.part == 1)
             {
                 const uint32_t what = stack + 0x100u;
@@ -95,6 +96,7 @@ namespace
 namespace srcalls
 {
     void ask(uint32_t routine, uint32_t a0, uint32_t a1) { if (g_calls.size() < 64u) g_calls.push_back({routine, a0, a1, 0u, 0.0f, 0}); }
+    void set(uint32_t routine, uint32_t a0, float value) { if (g_calls.size() < 64u) g_calls.push_back({routine, a0, 0u, 1u, value, 0}); }
     void blow(uint32_t kind, uint32_t by, uint32_t on, float points) { if (g_calls.size() < 64u && maker(kind)) g_calls.push_back({0u, by, on, kind, points, 1}); }
     bool running() { return g_running && !g_calls.empty() && g_calls.front().part == 0; }
 }

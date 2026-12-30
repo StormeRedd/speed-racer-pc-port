@@ -1,5 +1,8 @@
 #include "sr_flames.h"
 #include "sr_config.h"
+#include "sr_garage.h"
+#include "sr_physics.h"
+#include "sr_view.h"
 #include "../../../../pgs/parallel-gs/gs/sr_weather_data.hpp"
 #include <algorithm>
 #include <atomic>
@@ -12,9 +15,9 @@ bool srRacing();
 namespace
 {
     uint8_t *g_ram = nullptr;
-    uint32_t word(uint32_t a) { uint32_t v; std::memcpy(&v, g_ram + (a & 0x1FFFFFCu), 4); return v; }
+    uint32_t word(uint32_t a) { uint32_t v; std::memcpy(&v, g_ram + (a & 0x3FFFFFCu), 4); return v; }
     float real(uint32_t a) { const uint32_t w = word(a); float v; std::memcpy(&v, &w, 4); return std::isfinite(v) ? v : 0.0f; }
-    uint8_t byte(uint32_t a) { return g_ram[a & 0x1FFFFFFu]; }
+    uint8_t byte(uint32_t a) { return g_ram[a & 0x3FFFFFFu]; }
 
     struct V { float x = 0.0f, y = 0.0f, z = 0.0f; };
     V operator+(V a, V b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -29,6 +32,7 @@ namespace
     void ease(float &now, float to, float dt, float up, float down) { now += (to - now) * (1.0f - std::exp(-dt / (to > now ? up : down))); }
 
     // Where the car was: x, y and z are the ways of its own space, with its scale.
+#include "sr_v2.inl"
     struct Pose
     {
         float time = 0.0f;
@@ -52,7 +56,7 @@ namespace
         uint32_t car = 0u;
         bool own = false;
         float last = 0.0f, seen = 0.0f;     // times of the game
-        float power = 0.0f, boost = 0.0f, kick = 0.0f, pop = 0.0f, popIn = -1.0f, ground = 0.0f, onGround = 1.0f;
+        float brake = 0.0f, power = 0.0f, boost = 0.0f, kick = 0.0f, pop = 0.0f, popIn = -1.0f, ground = 0.0f, onGround = 1.0f;
         float step = 0.0f;
         float gone = 0.0f, rolled = 0.0f;   // how far the gas and the car have gone, metres
         bool boosting = false, pushing = false;
@@ -87,9 +91,9 @@ namespace
 
     void hide(uint32_t node)
     {
-        if (node < 0x100000u || node >= 0x2000000u)
+        if (node < 0x100000u || node >= 0x4000000u)
             return;
-        g_ram[(node + 0xC4u) & 0x1FFFFFFu] |= 1u;
+        g_ram[(node + 0xC4u) & 0x3FFFFFFu] |= 1u;
     }
     bool boosts(uint32_t body)
     {
@@ -145,12 +149,12 @@ namespace srflames
         if (full && own)
         {
             const uint32_t two = 2u;
-            std::memcpy(rdram + ((word(car + 0x1A4u) + 0x58u) & 0x1FFFFFCu), &two, 4);
+            std::memcpy(rdram + ((word(car + 0x1A4u) + 0x58u) & 0x3FFFFFCu), &two, 4);
         }
         static const bool fragile = std::getenv("SR_FRAGILE") != nullptr; // tests: the next blow blows a car up
         if (fragile)
         {
-            const uint32_t health = (word(car + 0x1A4u) + 0x64u) & 0x1FFFFFCu;
+            const uint32_t health = (word(car + 0x1A4u) + 0x64u) & 0x3FFFFFCu;
             const float little = std::min(real(health), 0.002f);
             std::memcpy(rdram + health, &little, 4);
         }
@@ -203,6 +207,7 @@ namespace srflames
         if (boosting && !f.boosting)
             f.kick = 1.0f; // it bursts out, then settles
         f.kick *= std::exp(-step / 0.24f);
+        ease(f.brake, (srphysics::brakes(car) > 0.12f || pedal < -0.1f) && fast > 9.0f ? 1.0f : 0.0f, step, 0.05f, 0.22f);
         // Fuel that is left burns behind the car when the foot leaves the pedal.
         if (f.pushing && !pushing && f.power > 0.7f && fast > 15.0f)
             f.popIn = 0.07f;
@@ -250,12 +255,12 @@ namespace srflames
         for (uint32_t i = 0; i < 4u; ++i)
         {
             const uint32_t node = word(nodes + i * 4u);
-            if (node < 0x100000u || node >= 0x2000000u)
+            if (node < 0x100000u || node >= 0x4000000u)
                 continue;
             if (take)
                 hide(node);
             else
-                g_ram[(node + 0xC4u) & 0x1FFFFFFu] &= 0xFEu;
+                g_ram[(node + 0xC4u) & 0x3FFFFFFu] &= 0xFEu;
         }
         *slot = take ? it : 0u;
         return false; // it still remembers the way, so that the game's own can come back at any time
@@ -274,6 +279,29 @@ namespace srflames
     bool fill(ParallelGS::WeatherData &d, const uint32_t *cars)
     {
         uint32_t fires = 0u;
+        // Which of the cars is a new version: it alone has its nozzles there. Its glass and its base shine in another way.
+        d.fires[3] = 0u;
+        std::memset(d.led, 0, sizeof d.led); std::memset(d.streak, 0, sizeof d.streak);
+        static const bool none = std::getenv("SR_NOSTREAK") != nullptr; const bool plain = none || std::min(srcfg::get().detail, srview::details()) < 50u; // tests; and where the card has to be spared
+        for (const Fire &f : g_fires)
+        {
+            const Look *look = nullptr; float best = 1.0f;
+            if (f.car) for (const Look &l : kLooks) if (l.nozzles == f.nozzles)
+            {
+                const float near = std::abs(std::abs(f.nozzle[0].x) - l.nozzle[0]) / 0.02f + std::abs(f.nozzle[0].z - l.nozzle[2]) / 0.05f + (l.car ? std::abs(f.nozzle[0].y - l.nozzle[1]) / 0.03f : 0.0f);
+                if (near < best) best = near, look = &l;
+            }
+            if (look) for (uint32_t i = 0; i < d.place2[3] && i < 8u; ++i) if (cars[i] == f.car) { d.fires[3] |= 1u << i; for (int k = 0; k < 3; ++k) d.dome[i][k] = look->glass[k], d.domeSize[i][k] = look->size[k]; d.dome[i][3] = look->glass[3];
+                if (plain || f.count < 2 || g_now - f.seen > 0.05f) continue;
+                float own[3] = {kLed[look->car][0], kLed[look->car][1], kLed[look->car][2]}; srgarage::lights(look->car, own);
+                for (int k = 0; k < 3; ++k) d.led[i][k] = own[k] * std::sqrt(own[k]); // deeper than the lamp itself
+                d.led[i][3] = (1.0f + 0.30f * f.boost) * f.onGround;
+                const float ahead = std::max(f.back(0).time - f.back(1).time, 1e-3f), life = 0.20f + 0.06f * f.boost, fast = near01((length(f.back(0).going) - 9.0f) / 20.0f);
+                const auto rear = [&](float ago, float low) { const Pose p = f.at(ago); return p.middle() + unit(p.z) * 2.25f - unit(p.y) * low; };
+                const V now = rear(-ahead, 0.12f), half = rear(life * 0.5f - ahead, 0.34f), end = rear(life - ahead, 0.42f); if (length(end - now) < 1.0f) continue;
+                const V *const at[3] = {&now, &half, &end}; const float much[3] = {f.brake * fast, f.boost * fast, 0.60f};
+                for (int k = 0; k < 3; ++k) d.streak[i][k][0] = at[k]->x, d.streak[i][k][1] = at[k]->y, d.streak[i][k][2] = at[k]->z, d.streak[i][k][3] = much[k]; }
+        }
         const auto put = [](float (&out)[4], V v, float w) { out[0] = v.x; out[1] = v.y; out[2] = v.z; out[3] = w; };
         const uint32_t room = static_cast<uint32_t>(std::size(d.fire));
         // The player's first, then the others from the nearest.
@@ -365,6 +393,6 @@ namespace srflames
         d.fires[0] = fires;
         static const char *parts = std::getenv("SR_FIREPARTS"); // tests: leaves parts out, to see what each costs
         d.fires[1] = parts ? static_cast<uint32_t>(std::atoi(parts)) : 0u;
-        return fires > 0u;
+        return fires > 0u || (d.fires[3] != 0u && !plain);
     }
 }

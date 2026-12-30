@@ -38,6 +38,7 @@ namespace
     V operator*(V a, float k) { return {a.x * k, a.y * k, a.z * k}; }
     float dot(V a, V b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
     float length(V a) { return std::sqrt(dot(a, a)); }
+    V cross(V a, V b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
     V limit(V a, float most) { const float l = length(a); return l > most ? a * (most / l) : a; }
     struct Q { float w = 1, x = 0, y = 0, z = 0; };
     Q operator*(Q a, Q b)
@@ -53,6 +54,7 @@ namespace
         const float s = std::sin(a * 0.5f) / length(w);
         return {std::cos(a * 0.5f), w.x * s, w.y * s, w.z * s};
     }
+    V upOf(const Q &q) { return {2.0f * (q.x * q.y - q.w * q.z), 1.0f - 2.0f * (q.x * q.x + q.z * q.z), 2.0f * (q.y * q.z + q.w * q.x)}; }
     V between(Q from, Q to) // the turn that takes one to the other, as an axis times an angle
     {
         Q d = unit(to * Q{from.w, -from.x, -from.y, -from.z});
@@ -684,13 +686,13 @@ bool gone() { return g_gone; }
 // what it is must stay: around each car there is a bubble of 37 m that feels who is near, and it pushes whatever it does not know.)
 static void parts(uint8_t *rdram, uint32_t body, bool theirs)
 {
-    const auto word = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x1FFFFFCu), 4); return v; };
+    const auto word = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x3FFFFFCu), 4); return v; };
     uint32_t g = word(body + 0x1Cu);
-    for (int n = 0; n < 30 && g >= 0x100000u && g < 0x2000000u && word(g + 0xCu) == body; ++n, g = word(g + 0x10u))
+    for (int n = 0; n < 30 && g >= 0x100000u && g < 0x4000000u && word(g + 0xCu) == body; ++n, g = word(g + 0x10u))
         if (word(g + 0x40u) == 0x20u)
         {
             const uint32_t meets = theirs ? word(g + 0x48u) & ~0x20u : word(g + 0x48u) | 0x20u;
-            std::memcpy(rdram + ((g + 0x48u) & 0x1FFFFFCu), &meets, 4);
+            std::memcpy(rdram + ((g + 0x48u) & 0x3FFFFFCu), &meets, 4);
         }
 }
 
@@ -701,8 +703,8 @@ sronline::Alone sronline::solo() { std::lock_guard<std::mutex> hold(g_aloneLock)
 void srCarMade(uint8_t *rdram, uint32_t list, uint32_t name)
 {
     if (name == 0u) return;
-    uint32_t index; std::memcpy(&index, rdram + ((list + 0xCu) & 0x1FFFFFCu), 4);
-    char *text = reinterpret_cast<char *>(rdram + (name & 0x1FFFFFFu));
+    uint32_t index; std::memcpy(&index, rdram + ((list + 0xCu) & 0x3FFFFFCu), 4);
+    char *text = reinterpret_cast<char *>(rdram + (name & 0x3FFFFFFu));
     const std::string given(text, strnlen(text, 40));
     if (index >= 8u || given.size() > LONGEST) return;
     if (!sronline::on())
@@ -833,9 +835,9 @@ void srRaceBegins()
 
 namespace
 {
-    uint32_t word(const uint8_t *rdram, uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x1FFFFFCu), 4); return v; }
-    float real(const uint8_t *rdram, uint32_t a) { float v; std::memcpy(&v, rdram + (a & 0x1FFFFFCu), 4); return v; }
-    uint8_t octet(const uint8_t *rdram, uint32_t a) { return rdram[a & 0x1FFFFFFu]; }
+    uint32_t word(const uint8_t *rdram, uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x3FFFFFCu), 4); return v; }
+    float real(const uint8_t *rdram, uint32_t a) { float v; std::memcpy(&v, rdram + (a & 0x3FFFFFCu), 4); return v; }
+    uint8_t octet(const uint8_t *rdram, uint32_t a) { return rdram[a & 0x3FFFFFFu]; }
     uint32_t carAt(const uint8_t *rdram, int place) // place: in the order of all
     {
         const uint32_t race = word(rdram, word(rdram, 0x5ED460u) + 0x30u), cars = word(rdram, race + 0x140u), count = std::min(word(rdram, cars + 0xCu), 8u), list = word(rdram, cars + 0x10u);
@@ -884,7 +886,7 @@ namespace
     // ... and one that somebody else drives, here.
     void stand(uint8_t *rdram, int place, uint32_t car, uint32_t at, const State &s, float t, bool own = false)
     {
-        const auto put = [&](uint32_t a, auto v) { static_assert(sizeof v == 4); std::memcpy(rdram + (a & 0x1FFFFFCu), &v, 4); };
+        const auto put = [&](uint32_t a, auto v) { static_assert(sizeof v == 4); std::memcpy(rdram + (a & 0x3FFFFFCu), &v, 4); };
         const uint32_t meter = word(rdram, car + 0x1A4u), info = word(rdram, car + 0x84u), laps = word(rdram, car + 0x1A0u);
         put(meter + 0x64u, s.health); put(meter + 0x30u, s.bar); put(meter + 0x58u, uint32_t(s.boosts));
         put(info + 0x30u, s.points);
@@ -970,8 +972,8 @@ float srHealth(uint8_t *rdram, uint32_t meter, float health)
     if (g_late && on == seat(g_me) && (!g_drive || wall() - g_mineAt < 5.0)) return was; // whoever comes into a running fight has some seconds to look round
     if (on >= 0 && was - health > 0.004f)
     {
-        V p; std::memcpy(&p, rdram + ((car + 0x88u) & 0x1FFFFFCu), sizeof p); int by = -1; float least = 9.0f;
-        for (int i = 0; i < 8; ++i) if (const uint32_t c = i == on ? 0u : carAt(rdram, i); c && word(rdram, c + 0x1A8u) == 2u) { V q; std::memcpy(&q, rdram + ((c + 0x88u) & 0x1FFFFFCu), sizeof q); if (const float l = length(q - p); l < least) { least = l; by = i; } }
+        V p; std::memcpy(&p, rdram + ((car + 0x88u) & 0x3FFFFFCu), sizeof p); int by = -1; float least = 9.0f;
+        for (int i = 0; i < 8; ++i) if (const uint32_t c = i == on ? 0u : carAt(rdram, i); c && word(rdram, c + 0x1A8u) == 2u) { V q; std::memcpy(&q, rdram + ((c + 0x88u) & 0x3FFFFFCu), sizeof q); if (const float l = length(q - p); l < least) { least = l; by = i; } }
         std::lock_guard<std::mutex> hold(g_lock); if (Blow &b = g_blows[size_t(on)]; by >= 0 && wall() - b.when > 1.5) b = {by, wall()};
     }
     const float k = harder * (3.0f + t / 18.0f);
@@ -987,10 +989,10 @@ static void fights(uint8_t *rdram, uint32_t race)
     if (!g_survival || g_go <= 0.0 || !(g_gone || g_late)) return;
     const double now = wall(); if (g_fightAt == 0.0) { static const double from = number("SR_FIGHTFROM"); g_fightAt = g_go - from; std::fprintf(stderr, "[online] survival begins\n"); }
     const float t = float(now - g_fightAt);
-    { const uint32_t laps = 60u; std::memcpy(rdram + ((word(rdram, 0x5ED7A4u) + 0x98u) & 0x1FFFFFCu), &laps, 4); } // nobody crosses the last line
+    { const uint32_t laps = 60u; std::memcpy(rdram + ((word(rdram, 0x5ED7A4u) + 0x98u) & 0x3FFFFFCu), &laps, 4); } // nobody crosses the last line
     dial(std::clamp(sronline::kFight - (g_decided > 0.0 ? float(g_decided - g_fightAt) : t), 0.0f, sronline::kFight));
     std::lock_guard<std::mutex> hold(g_lock); (void)race;
-    static const char *const dump = std::getenv("SR_RAMDUMP"); if (static bool once = false; dump && !once && t > 12.0f && g_me == 0) { once = true; if (std::FILE *f = std::fopen(dump, "wb")) { std::fwrite(rdram, 1, 0x2000000, f); std::fclose(f); } } // tests
+    static const char *const dump = std::getenv("SR_RAMDUMP"); if (static bool once = false; dump && !once && t > 12.0f && g_me == 0) { once = true; if (std::FILE *f = std::fopen(dump, "wb")) { std::fwrite(rdram, 1, 0x4000000u, f); std::fclose(f); } } // tests
     const auto broke = [&](int place) { int n = 0; for (const Result &o : g_results) n += o.known && o.total > sronline::kOut && o.killer == place; return n; };
     float ran[8]; int whole = 0; for (int i = 0; i < 8; ++i) { const uint32_t c = carAt(rdram, i); ran[i] = c && !(g_results[size_t(i)].known && g_results[size_t(i)].total > sronline::kOut) ? std::max(0.0f, real(rdram, c + 0x488u)) : -1.0f; whole += ran[i] >= 0.0f; }
     int alive = 0, people = 0; static double worn = 0.0; struct Then { double &w; double n; ~Then() { w = n; } } then{worn, now};
@@ -1006,7 +1008,7 @@ static void fights(uint8_t *rdram, uint32_t race)
             {
                 int ahead = 0; for (int k = 0; k < 8; ++k) ahead += k != i && ran[k] >= 0.0f && (ran[k] > ran[i] || (ran[k] == ran[i] && k < i));
                 h -= (0.010f + 0.030f * std::pow(float(ahead) / float(whole - 1), 1.5f)) * std::clamp(float(now - worn), 0.0f, 0.1f);
-                if (h > 0.0f) std::memcpy(rdram + (meter & 0x1FFFFFCu), &h, 4);
+                if (h > 0.0f) std::memcpy(rdram + (meter & 0x3FFFFFCu), &h, 4);
                 else if (h = 0.0f; burst[i] != g_raceCount) { burst[i] = g_raceCount; srcalls::ask(0x4B8DB0u, car, 0u); std::fprintf(stderr, "[online] survival: place %d is worn out at %.1f s\n", i, t); }
             }
             if (word(rdram, car + 0x1A8u) == 4u && t > 1.0f) { const Blow &b = g_blows[size_t(i)]; fell(i, 4000.0f - t, now - b.when < 6.0 ? b.by : -1); }
@@ -1019,7 +1021,7 @@ static void fights(uint8_t *rdram, uint32_t race)
     if (g_decided > 0.0) for (int i = 0; i < 8; ++i) if (!g_results[size_t(i)].known && (i == seat(g_me) || driver(i, now) == g_me)) fell(i, 1000.0f - 20.0f * float(broke(i)) - 10.0f * std::clamp(g_health[size_t(i)], 0.0f, 1.0f), -1);
 }
 // A strong blow slows the time down for a moment. With other people the time is the same for all.
-bool srHoldSlow(uint8_t *rdram, uint32_t at) { if (!sronline::on()) return false; rdram[(at + 0x49Fu) & 0x1FFFFFFu] = 0u; return true; }
+bool srHoldSlow(uint8_t *rdram, uint32_t at) { if (!sronline::on()) return false; rdram[(at + 0x49Fu) & 0x3FFFFFFu] = 0u; return true; }
 
 // One car hits another (0x3E6530). It counts in the game of the one who hits, which tells the others.
 bool srBlow(uint8_t *rdram, uint32_t blow)
@@ -1046,16 +1048,16 @@ static void early(uint8_t *rdram, uint32_t car)
     static const float mine = std::getenv("SR_TESTFINISHME") ? float(number("SR_TESTFINISHME")) : line; // ... for the player
     if (line <= 0.0f || word(rdram, car + 0x1A8u) != 2u || real(rdram, car + 0x488u) < (octet(rdram, car + 0x4B0u) & 0x40u ? mine : line) || (octet(rdram, car + 0x4B0u) & 2u)) return;
     const uint32_t laps = word(rdram, word(rdram, 0x5ED7A4u) + 0x98u), info = word(rdram, car + 0x84u);
-    std::memcpy(rdram + ((info + 0x20u) & 0x1FFFFFCu), &laps, 4);
+    std::memcpy(rdram + ((info + 0x20u) & 0x3FFFFFCu), &laps, 4);
     srcalls::ask(0x4B8DB0u, car, 2u);
 }
 // The game calls this for each car at the beginning of every step of its physics (0x4E23F0).
 void srCarStep(uint8_t *rdram, float dt, uint32_t at)
 {
     if (!sronline::on() || !(dt > 1e-5f)) return;
-    const auto word = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x1FFFFFCu), 4); return v; };
-    const auto get = [&](uint32_t a, auto &v) { std::memcpy(&v, rdram + (a & 0x1FFFFFCu), sizeof v); };
-    const auto put = [&](uint32_t a, const auto &v) { std::memcpy(rdram + (a & 0x1FFFFFCu), &v, sizeof v); };
+    const auto word = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x3FFFFFCu), 4); return v; };
+    const auto get = [&](uint32_t a, auto &v) { std::memcpy(&v, rdram + (a & 0x3FFFFFCu), sizeof v); };
+    const auto put = [&](uint32_t a, const auto &v) { std::memcpy(rdram + (a & 0x3FFFFFCu), &v, sizeof v); };
     constexpr uint32_t DRIVER = 0x750u, BODY = 0x754u, KIND = 0x4B0u, PEDAL = 0x440u, STEER = 0x444u;
     constexpr uint32_t PLACE = 0x98u, MATRIX = 0xA8u, TURN = 0xD8u, GOES = 0xE8u, TURNING = 0xF8u;
     const uint32_t car = word(at + DRIVER), body = word(at + BODY);
@@ -1089,7 +1091,7 @@ void srCarStep(uint8_t *rdram, float dt, uint32_t at)
     int number8 = -1;
     for (uint32_t k = 0; k < count; ++k) if (word(list + k * 4u) == car) number8 = common(int(k));
     if (number8 >= 0) { float way; get(car + 0x488u, way); g_way[size_t(number8)] = way; if (car == first) g_lapsOf = int(word(word(0x5ED7A4u) + 0x98u)); }
-    const bool player = (rdram[(car + KIND) & 0x1FFFFFFu] & 0x40u) != 0u;
+    const bool player = (rdram[(car + KIND) & 0x3FFFFFFu] & 0x40u) != 0u;
     if (player && g_late && !g_drive)
     {
         if (clock - told >= 0.0155 || clock < told) { told = clock; tell(2u, {}); }
@@ -1116,7 +1118,7 @@ void srCarStep(uint8_t *rdram, float dt, uint32_t at)
         State s; s.at = clock;
         get(body + PLACE, s.place); get(body + TURN, s.turn); get(body + GOES, s.going); get(body + TURNING, s.turning);
         get(car + PEDAL, s.pedal); get(car + STEER, s.steer);
-        const bool over = (rdram[(car + KIND) & 0x1FFFFFFu] & 2u) != 0u;
+        const bool over = (rdram[(car + KIND) & 0x3FFFFFFu] & 2u) != 0u;
         const uint32_t info = word(car + 0x84u);
         // The time of the race goes by the clock of all, however well this computer keeps up.
         if (float total; get(info + 0x1Cu, total), !over && total > 0.0f)
@@ -1183,7 +1185,7 @@ void srCarStep(uint8_t *rdram, float dt, uint32_t at)
                 {
                     if (!keep[size_t(i)]) continue;
                     const uint32_t c = carAt(rdram, i), b = c ? word(word(c + 0x7Cu) + BODY) : 0u;
-                    if (b < 0x100000u || b >= 0x2000000u) continue;
+                    if (b < 0x100000u || b >= 0x4000000u) continue;
                     Pack::One &one = k.cars[k.count++]; State bot; bot.at = clock;
                     get(b + PLACE, bot.place); get(b + TURN, bot.turn); get(b + GOES, bot.going); get(b + TURNING, bot.turning); get(c + PEDAL, bot.pedal); get(c + STEER, bot.steer);
                     stands(rdram, c, word(c + 0x7Cu), bot);
@@ -1258,11 +1260,21 @@ void srCarStep(uint8_t *rdram, float dt, uint32_t at)
         const uint32_t mine = myBody;
         if (static V ahead{}; mine)
         {
-            V at0, v; Q q; get(mine + PLACE, at0); get(mine + GOES, v); get(mine + TURN, q); v.y = 0.0f; if (length(v) > 4.0f) ahead = v * (1.0f / length(v));
-            if (length(ahead) > 0.5f) { const int order = (place8 - seat(g_me) + 8) % 8; const float side = order & 1 ? 1.0f : -1.0f; const V right{-ahead.z, 0.0f, ahead.x}; place = at0 + ahead * (6.0f + 8.0f * float((order - 1) / 2)) + right * (side * 2.6f); place.y += 0.1f; get(mine + GOES, going); facing = unit(turned(V{0.0f, side * 1.5708f, 0.0f}, 1.0f) * q); }
+            V at0, v; Q q; get(mine + PLACE, at0); get(mine + GOES, v); get(mine + TURN, q); if (length(v) > 4.0f) ahead = v * (1.0f / length(v)); // (as the ground lies under mine: on a slope too)
+            if (length(ahead) > 0.5f) { const int order = (place8 - seat(g_me) + 8) % 8; const float side = order & 1 ? 1.0f : -1.0f; const float level = std::max(0.2f, std::sqrt(ahead.x * ahead.x + ahead.z * ahead.z)); const V right{-ahead.z / level, 0.0f, ahead.x / level}; place = at0 + ahead * (6.0f + 8.0f * float((order - 1) / 2)) + right * (side * 2.6f); place.y += 0.1f; get(mine + GOES, going); facing = unit(q * turned(V{0.0f, side * 1.5708f, 0.0f}, 1.0f)); if (static const bool behind = std::atoi(std::getenv("SR_BESIDE")) == 2; behind) { facing = q; place = at0 + ahead * (8.0f + 7.0f * float((order - 1) / 2)) + right * (side * 1.9f); place.y += 0.1f; } }
         }
     }
     V here; Q now; get(body + PLACE, here); get(body + TURN, now);
+    // The ground under it, as the game measures it for every car in every step: from each wheel (two in front, two behind) down to the track, and which way the track looks.
+    float wheel[4]; V floor; bool stands4 = true; get(at + 0x4u, wheel); get(at + 0x1F4u, floor);
+    for (uint32_t k = 0; k < 4u; ++k) stands4 = stands4 && rdram[(at + 0x7A4u + k) & 0x3FFFFFFu] != 0u && wheel[k] > -0.6f && wheel[k] < 1.4f;
+    stands4 = stands4 && std::fabs(length(floor) - 1.0f) < 0.05f;
+    if (static const bool beside = std::getenv("SR_BESIDE") != nullptr; beside && stands4 && seat(who) == place8) // tests: it lies on the track where it was put, however the track is bent there
+    {
+        const V top = upOf(facing), axis = cross(top, floor); const float s1 = length(axis), c1 = dot(top, floor);
+        if (s1 > 1e-4f) facing = unit(turned(axis * (std::atan2(s1, c1) / s1), 1.0f) * facing);
+        const float mean = (wheel[0] + wheel[1] + wheel[2] + wheel[3]) * 0.25f; place = place + floor * (0.56f - mean - dot(place - here, floor));
+    }
     const V off = place - here;
     const float apart = length(off);
     const auto setTurn = [&](const Q &q)
@@ -1284,7 +1296,10 @@ void srCarStep(uint8_t *rdram, float dt, uint32_t at)
         const float share = 1.0f - std::exp(-dt / 0.022f);
         const Q nearer = unit(turned(between(now, facing), share) * now);
         put(body + GOES, goes); put(body + TURNING, s.turning);
-        put(body + PLACE, here + off * (share * 0.5f));
+        // Never in the ground, whichever car it is: what lies lower than it should, after a knock or in a loop, comes up at once, and no wheel goes below the track. (Higher is not seen, and goes down slowly.)
+        const V top = upOf(facing); V lift = top * std::max(0.0f, dot(off, top) - 0.02f);
+        if (stands4) lift = lift + floor * std::clamp(0.45f - std::min({wheel[0], wheel[1], wheel[2], wheel[3]}) - dot(lift, floor), 0.0f, 0.6f);
+        put(body + PLACE, here + lift + (off - lift) * (share * 0.5f));
         setTurn(nearer);
     }
     put(car + PEDAL, s.pedal); put(car + STEER, s.steer);
@@ -1295,16 +1310,17 @@ void srCarStep(uint8_t *rdram, float dt, uint32_t at)
         for (uint32_t k = 0; k < count; ++k)
             if (const uint32_t c = word(list + k * 4u); c != car) { V p; get(c + 0x88u, p); if (const float l = length(p - here); l < least) { least = l; which = k; } }
         V up; get(at + 0x170u, up); V is; get(body + GOES, is);
-        std::fprintf(g_log, "W %.3f apart %.2f nearest car %u at %.1f m, joint %x, up %.2f, state %d flags %02x %02x %02x air %d%d%d\n", clock, apart, which, least, word(body + 0x14u), up.y, int(word(car + 0x1A8u)), rdram[(car + KIND) & 0x1FFFFFF], rdram[(car + KIND + 1) & 0x1FFFFFF], rdram[(car + KIND + 2) & 0x1FFFFFF], rdram[(at + 0x48Eu) & 0x1FFFFFF], rdram[(at + 0x486u) & 0x1FFFFFF], rdram[(at + 0x490u) & 0x1FFFFFF]);
+        std::fprintf(g_log, "W %.3f apart %.2f nearest car %u at %.1f m, joint %x, up %.2f, state %d flags %02x %02x %02x air %d%d%d\n", clock, apart, which, least, word(body + 0x14u), up.y, int(word(car + 0x1A8u)), rdram[(car + KIND) & 0x3FFFFFFu], rdram[(car + KIND + 1) & 0x3FFFFFFu], rdram[(car + KIND + 2) & 0x3FFFFFFu], rdram[(at + 0x48Eu) & 0x3FFFFFFu], rdram[(at + 0x486u) & 0x3FFFFFFu], rdram[(at + 0x490u) & 0x3FFFFFFu]);
     }
     static int geoms = 0;
     if (std::getenv("SR_ONLINELOOK") && geoms < 2)
     {
         ++geoms;
         uint32_t g = word(body + 0x1Cu);
-        for (int n = 0; n < 30 && g >= 0x100000u && g < 0x2000000u && word(g + 0xCu) == body; ++n, g = word(g + 0x10u))
+        for (int n = 0; n < 30 && g >= 0x100000u && g < 0x4000000u && word(g + 0xCu) == body; ++n, g = word(g + 0x10u))
             std::fprintf(stderr, "[online] geom %x type %x flags %x is %x meets %x\n", g, word(g + 0x1Cu), word(g + 4u), word(g + 0x40u), word(g + 0x48u));
     }
+    if (g_log) std::fprintf(g_log, "G %d %.5f %d %.3f %.3f %.3f %.3f\n", place8, clock, stands4 ? 1 : 0, wheel[0], wheel[1], wheel[2], wheel[3]);
     if (g_log) std::fprintf(g_log, "S %d %.5f %.3f %.3f %.3f %.4f %.4f %.4f %.4f %.1f %.3f\n", place8, clock, here.x, here.y, here.z, now.w, now.x, now.y, now.z, age * 1000.0, apart);
 }
 

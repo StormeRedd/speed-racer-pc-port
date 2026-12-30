@@ -111,7 +111,7 @@
                 for (int k = 0; k < 3; ++k)
                 {
                     const float x = X0 + float(k) * (w + 12); const Saved &o = g_work[k]; const bool on = k == g_slot, focus = on && row == RSaved, empty = !o.used && !changed(k); if (on) srpaint::slat(x, y, w, h, kV0, kV1, focus ? kPure : kVl, focus ? 3.0f : 2.0f, focus ? Color{150, 70, 255, 235} : kNone); else slab(x, y, w, h);
-                    if (!srgarage::show(9 + k, o.car, o.paint, srgarage::Small, 0, x + w - 152, y - 2, 166, 93, empty ? 0.4f : 1.0f)) wait(x + w - 60, y + 46, 12); text(x + 46, y + 16, number(k + 1), 24, kSun, Slanted, 'l', true); fitted(x + 22, y + 62, savedName(k), 15.5f, w - 110, kWhite); fitted(x + 14, y + 85, changed(k) ? std::string(T("Falta salvar")) : empty ? std::string(T("Vazio")) : all[o.car].model, 12.5f, w - 40, changed(k) ? kSun : on ? kBright : kPale);
+                    if (!srgarage::show(9 + k, o.car, dressed(o.car, o.paint), srgarage::Small, 0, x + w - 152, y - 2, 166, 93, empty ? 0.4f : 1.0f)) wait(x + w - 60, y + 46, 12); text(x + 46, y + 16, number(k + 1), 24, kSun, Slanted, 'l', true); fitted(x + 22, y + 62, savedName(k), 15.5f, w - 110, kWhite); fitted(x + 14, y + 85, changed(k) ? std::string(T("Falta salvar")) : empty ? std::string(T("Vazio")) : all[o.car].model, 12.5f, w - 40, changed(k) ? kSun : on ? kBright : kPale);
                 }
             }
             const auto line = [&](int r, float y, const char *what, bool off = false) { constexpr float h = 47; const float w = wideAt(y, h); const bool on = row == r; if (off) srpaint::slat(X0, y, w, h, kEmpty0, kEmpty1, kEmptyLine); else slab(X0, y, w, h, on); fitted(X0 + 38, y + h / 2 - 8.5f, what, 17, 176, off ? kFaint : on ? kWhite : kBright); return X0 + w; };
@@ -126,7 +126,7 @@
                 for (int k = 0; k < 8; ++k)
                 {
                     constexpr float h = 102; const float y = 630 + 111.0f * float(k / 4), w = (edge(y + h) - X0 - 34 - 30) / 4, x = X0 + float(k % 4) * (w + 10); const bool on = k == p.drawing, focus = on && row == RDraw1 + k / 4; srgarage::Paint q = p; q.drawing = k; if (k != p.drawing) q.tint = srgarage::tintOf(k, p.body), q.size = 5;
-                    if (on) srpaint::slat(x, y, w, h, kV0, kV1, focus ? kPure : kVl, focus ? 3.0f : 2.0f, focus ? Color{150, 70, 255, 235} : kNone); else slab(x, y, w, h); const float iw = std::min(w - 6, 138.0f); if (!srgarage::show(1 + k, e.car, srgarage::pack(q), srgarage::Small, 0, x + w / 2 - iw / 2 + 22, y + 2, iw, iw * 0.56f)) wait(x + w / 2 + 16, y + 42, 11); fitted(x + w / 2 + 6, y + 82, names[k], 13.5f, w - 30, kWhite, Plain, 'c');
+                    if (on) srpaint::slat(x, y, w, h, kV0, kV1, focus ? kPure : kVl, focus ? 3.0f : 2.0f, focus ? Color{150, 70, 255, 235} : kNone); else slab(x, y, w, h); const float iw = std::min(w - 6, 138.0f); if (!srgarage::show(1 + k, e.car, dressed(e.car, srgarage::pack(q)), srgarage::Small, 0, x + w / 2 - iw / 2 + 22, y + 2, iw, iw * 0.56f)) wait(x + w / 2 + 16, y + 42, 11); fitted(x + w / 2 + 6, y + 82, names[k], 13.5f, w - 30, kWhite, Plain, 'c');
                 }
             }
             { const Slide s(-420, 0, in(5)); const float r = line(RTint, 856, T("Cor do desenho"), !p.drawing); if (p.drawing) swatches(879.5f, p.tint, false, accent, r - 24, 37.5f, 14.5f); }
@@ -134,7 +134,7 @@
             {
                 const Slide s(300, 0, in(2)); constexpr float cx = 1356, cy = 846; for (const auto &[rx, ry, c, a, soft] : {std::tuple{500.0f, 116.0f, Color{70, 20, 170, 255}, 150, 40.0f}, std::tuple{452.0f, 100.0f, Color{255, 90, 190, 255}, 74, 0.0f}}) { P r[72]; for (int i = 0; i < 72; ++i) { const float g = 6.2831853f * float(i) / 72; r[i] = {cx + rx * std::cos(g), cy + ry * std::sin(g)}; } Color c0 = c, c1 = c; c0.a = static_cast<unsigned char>(a); c1.a = static_cast<unsigned char>(a / 2); shape(r, 72, c0, c1, soft > 0 ? kNone : Color{255, 214, 240, 255}, soft > 0 ? 0.0f : 2.6f, soft); }
                 { const float run = float(now()) * 0.9f; for (int m = 0; m < 2; ++m) for (int i = 0; i < 16; ++i) { const float g = run + 3.14159f * float(m) - 0.045f * float(i); disc(cx + 452 * std::cos(g), cy + 100 * std::sin(g), 5.2f - 0.26f * float(i), {255, 240, 200, static_cast<unsigned char>(235 * (1.0f - float(i) / 16.0f))}); } }
-                if (!srgarage::show(0, e.car, e.paint, srgarage::Turning, turning(), 846, 446, 1020, 484)) wait(cx, 700, 26);
+                if (!srgarage::show(0, e.car, dressed(e.car, e.paint), srgarage::Turning, turning(), 846, 446, 1020, 484)) wait(cx, 700, 26);
             }
             corner(savedName(g_slot), all[e.car].model + " \u00B7 " + all[e.car].name, false, kSun);
             { const Slide s(240, 0, in(1)); fitted(1862, 116, T("Todos na partida veem a sua pintura"), 14.5f, 620, kSoftWords, Plain, 'r', true); fitted(1862, 142, std::string(T("Na escolha do piloto aparecem")) + " " + T("os mesmos 3 carros"), 14.5f, 620, kSoftWords, Plain, 'r', true); }
@@ -154,7 +154,7 @@
         const Color panel{17, 20, 32, 242}, edge{104, 114, 138, 255}; const float tall = race ? 560.0f : 476.0f;
         {
             const Slide s(-300, 0, in(1)); box(60, 117, 1092, tall, panel, edge, 1.5f, 20);
-            const bool there = srgarage::show(0, e.car, e.paint, srgarage::Turning, turning(), 66, 150, 1080, tall - 40); if (!there) waitsAt(606, 117 + tall / 2, 26);
+            const bool there = srgarage::show(0, e.car, dressed(e.car, e.paint), srgarage::Turning, turning(), 66, 150, 1080, tall - 40); if (!there) waitsAt(606, 117 + tall / 2, 26);
             const std::string title = g_slot < 0 ? all[e.car].model : savedName(g_slot); float cap = 33; while (cap > 18 && srpaint::width(title, cap, Slanted) > 640) cap -= 1; text(97, 144, title, cap, kGold, Slanted, 'l', true);
             fit(97, 190, g_slot < 0 ? all[e.car].name : all[e.car].model + " \u00B7 " + all[e.car].name, 20, 640, kWhite);
             const bool keys = !std::strcmp(device(), "teclado"); const srcfg::Settings &set = srcfg::get(); const std::string one = keyName(set.keys[srcfg::LLeft]), other = keyName(set.keys[srcfg::LRight]);
@@ -168,7 +168,7 @@
             {
                 const float x = 83 + (w + 9) * float(k - first), y = y0 + 50; const bool on = k == g_slot, focus = on && row == RSaved; const Saved &o = k < 0 ? g_try : g_work[k]; const std::string who = race ? takenBy(o.car) : std::string();
                 box(x, y, w, 188, on ? (race ? Color{120, 16, 22, 255} : Color{74, 32, 140, 255}) : Color{34, 40, 58, 255}, focus ? kPure : on ? light : Color{70, 80, 104, 255}, focus ? 3.0f : 1.6f, 12);
-                const bool empty = k >= 0 && !o.used && !changed(k); const float cw = std::min(w - 24, 236.0f); if (!srgarage::show(9 + k - first, o.car, o.paint, srgarage::Small, 0, x + (w - cw) / 2 + 12, y + 6, cw, cw * 0.56f, empty ? 0.45f : 1.0f, !who.empty())) waitsAt(x + w / 2, y + 66, 13);
+                const bool empty = k >= 0 && !o.used && !changed(k); const float cw = std::min(w - 24, 236.0f); if (!srgarage::show(9 + k - first, o.car, dressed(o.car, o.paint), srgarage::Small, 0, x + (w - cw) / 2 + 12, y + 6, cw, cw * 0.56f, empty ? 0.45f : 1.0f, !who.empty())) waitsAt(x + w / 2, y + 66, 13);
                 if (k >= 0) text(x + 16, y + 14, number(k + 1), 25, kGold, Slanted, 'l', true); else star(x + 26, y + 28, 13);
                 if (!who.empty()) lock(x + w - 40, y + 12, 28);
                 fit(x + 17, y + 137, k < 0 ? std::string(T("Este carro")) : savedName(k), 18, w - 34, kWhite);
@@ -195,7 +195,7 @@
             {
                 const float x = 1196 + 161.0f * (k % 4), y = 534 + 146.0f * (k / 4); const bool on = k == p.drawing, focus = on && row == RDraw1 + k / 4; srgarage::Paint q = p; q.drawing = k; if (k != p.drawing) q.tint = srgarage::tintOf(k, p.body), q.size = 5;
                 box(x, y, 153, 137, on ? (race ? Color{120, 16, 22, 255} : Color{74, 32, 140, 255}) : Color{34, 40, 58, 255}, focus ? kPure : on ? light : Color{70, 80, 104, 255}, focus ? 3.0f : 1.6f, 9);
-                if (!srgarage::show(1 + k, e.car, srgarage::pack(q), srgarage::Small, 0, x + 6, y + 14, 141, 79)) waitsAt(x + 76, y + 54, 11);
+                if (!srgarage::show(1 + k, e.car, dressed(e.car, srgarage::pack(q)), srgarage::Small, 0, x + 6, y + 14, 141, 79)) waitsAt(x + 76, y + 54, 11);
                 fit(x + 76, y + 109, names[k], 18, 136, kWhite, 'c'); if (on) { disc(x + 135, y + 18, 14, {14, 18, 26, 255}, kGreen, 2); tick(x + 135, y + 18, 8); }
             }
             line(RTint, 855, T("Cor do desenho"), !p.drawing); if (p.drawing) swatches(855, p.tint, false, accent);
@@ -209,7 +209,8 @@
         }
         if (static const char *const sheet = std::getenv("SR_GARAGESHEET"); sheet) // tests: all the cars at once, with the paint that is written in that file
         {
-            static uint32_t which = 0; static int from = 0; if (std::ifstream in(sheet); in) in >> which >> from; box(0, 0, 1920, 1080, {40, 44, 58, 255});
+            static uint32_t which = 0; static int from = 0, one = -1; if (std::ifstream in(sheet); in) { one = -1; in >> which >> from; if (!(in >> one)) one = -1; } box(0, 0, 1920, 1080, {40, 44, 58, 255});
+            static int step = 0; if (hit(Right)) ++step; if (one >= 0) one += step; static const bool same = std::getenv("SR_GARAGECAM") != nullptr; if (same && one >= 0) { srgarage::show(18, one, which, srgarage::Photo, 0.0f, 0.0f, 0.0f, 1858.9f, 1080.0f); return; } if (one >= 0) { text(20, 20, number(one), 20, kGold); for (int k = 0; k < 4; ++k) srgarage::show(18 + k, one, which, srgarage::Turning, std::array<float, 4>{-14.0f, 65.0f, 205.0f, -128.0f}[size_t(k)], 960.0f * float(k % 2), 540.0f * float(k / 2), 960, 540); return; } // one car, large, from four sides
             for (int k = 0; k < 25; ++k) { const float x = 384.0f * float(k % 5), y = 216.0f * float(k / 5); srgarage::show(18 + k, k, which, from ? srgarage::Turning : srgarage::Beside, float(from), x + 12, y + 2, 360, 211); text(x + 10, y + 8, number(k), 14, kGold); }
             return;
         }
@@ -245,7 +246,7 @@
                 const Saved &o = g_saved[k]; const bool here = k == on; const float grow = here ? 9.0f : 0.0f, x = X + (W + 10) * float(k) - grow, y = Y - grow, w = W + 2 * grow, h = H + 2 * grow; const std::string who = o.used ? takenBy(o.car) : std::string(); const bool shut = !who.empty() || (late && o.used && !isFree(o.car));
                 if (here) box(x - 7, y - 7, w + 14, h + 14, {255, 255, 255, static_cast<unsigned char>(40 + 70 * beat)}, kNone, 0, 18);
                 box(x, y, w, h, here ? Color{150, 18, 26, 250} : Color{18, 22, 34, 232}, here ? kPure : Color{150, 80, 86, 255}, here ? 4.0f : 1.6f, 12);
-                if (o.used) { const float cw = w - 26; if (!srgarage::show(13 + k, o.car, o.paint, srgarage::Small, 0, x + 13, y + 6, cw, cw * 0.56f, 1.0f, shut)) waitsAt(x + w / 2, y + 56, 13); if (shut) lock(x + w - 42, y + 10, 30); } else fit(x + w / 2, y + 50, T("Vazio"), 19, w - 30, {190, 160, 164, 255}, 'c');
+                if (o.used) { const float cw = w - 26; if (!srgarage::show(13 + k, o.car, dressed(o.car, o.paint), srgarage::Small, 0, x + 13, y + 6, cw, cw * 0.56f, 1.0f, shut)) waitsAt(x + w / 2, y + 56, 13); if (shut) lock(x + w - 42, y + 10, 30); } else fit(x + w / 2, y + 50, T("Vazio"), 19, w - 30, {190, 160, 164, 255}, 'c');
                 text(x + 14, y + 12, number(k + 1), 24, kGold, Slanted, 'l', true); if (here && !shut) { disc(x + w - 24, y + h - 26, 15, {14, 18, 26, 255}, kGreen, 2.4f); tick(x + w - 24, y + h - 26, 9); }
                 fit(x + (here && !shut ? w / 2 - 12 : w / 2), y + h - 33, !who.empty() ? F("Com {0}", who) : o.name.empty() ? F("Carro {0}", k + 1) : o.name, 17, w - (here && !shut ? 72.0f : 26.0f), kWhite, 'c');
             }
