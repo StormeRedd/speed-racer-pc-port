@@ -1487,10 +1487,10 @@ index 67c8184..20305ac 100644
      uint32_t m_workingClip = 0;
      uint32_t m_currentUpperInstruction = 0;
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index bb22474..ba04f73 100644
+index bb22474..c7799cc 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -1,3 +1,10 @@
+@@ -1,15 +1,48 @@
 +#include "../gs/sr_gpu.h"
 +#include "sr_waiter.h"
 +#include "../sr_vifthread.h"
@@ -1501,7 +1501,11 @@ index bb22474..ba04f73 100644
  #include "runtime/ee_scheduler.h"
  
  #include "ps2_log.h"
-@@ -8,8 +15,33 @@
+ #include "ps2_runtime_macros.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <cassert>
  #include <cstring>
  #include <iostream>
  #include <limits>
@@ -1535,7 +1539,7 @@ index bb22474..ba04f73 100644
  namespace
  {
      constexpr int KE_OK = 0;
-@@ -33,6 +65,66 @@ namespace
+@@ -33,6 +66,66 @@ namespace
      constexpr uint32_t WEF_CLEAR = 0x10u;
      constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
      constexpr auto kVBlankPeriod = std::chrono::microseconds(16667);
@@ -1602,7 +1606,7 @@ index bb22474..ba04f73 100644
      constexpr auto kVBlankDuration = std::chrono::microseconds(500);
      constexpr uint64_t kAlarmTickMicroseconds = 64u;
      constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
-@@ -51,7 +143,7 @@ namespace
+@@ -51,7 +144,7 @@ namespace
          return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
      }
  
@@ -1611,7 +1615,7 @@ index bb22474..ba04f73 100644
      constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
      constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
  
-@@ -115,6 +207,7 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+@@ -115,6 +208,7 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
      m_eeCycle = 0u;
      m_iopPendingEeCycles = 0u;
      m_sliceEndCycle = kDefaultTimeSliceCycles;
@@ -1619,7 +1623,7 @@ index bb22474..ba04f73 100644
      m_stopRequested.store(false, std::memory_order_release);
      m_checkpointPending.store(false, std::memory_order_release);
      m_debugPublishCountdown = 0u;
-@@ -154,9 +247,48 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+@@ -154,9 +248,48 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
      publishSnapshot();
  }
  
@@ -1668,7 +1672,7 @@ index bb22474..ba04f73 100644
      m_running.store(true, std::memory_order_release);
  
      while (!m_stopRequested.load(std::memory_order_acquire))
-@@ -261,7 +393,9 @@ void EeScheduler::run()
+@@ -261,7 +394,9 @@ void EeScheduler::run()
              continue;
          }
  
@@ -1679,7 +1683,7 @@ index bb22474..ba04f73 100644
          {
              GuestInvocation invocation = std::move(m_pendingInvocations.front());
              m_pendingInvocations.pop_front();
-@@ -302,18 +436,35 @@ void EeScheduler::run()
+@@ -302,18 +437,35 @@ void EeScheduler::run()
          try
          {
              m_insideInterrupt = !running->invocations.empty() && running->invocations.back().kind == GuestInvocationKind::Interrupt;
@@ -1715,7 +1719,7 @@ index bb22474..ba04f73 100644
              m_guestExecuting.store(false, std::memory_order_release);
              m_running.store(false, std::memory_order_release);
              publishSnapshot();
-@@ -342,9 +493,11 @@ void EeScheduler::requestStop()
+@@ -342,9 +494,11 @@ void EeScheduler::requestStop()
  {
      m_stopRequested.store(true, std::memory_order_release);
      m_checkpointPending.store(true, std::memory_order_release);
@@ -1728,7 +1732,7 @@ index bb22474..ba04f73 100644
  void EeScheduler::postEvent(EeEvent event)
  {
      if (event.type == EeEventType::Stop)
-@@ -356,13 +509,15 @@ void EeScheduler::postEvent(EeEvent event)
+@@ -356,13 +510,15 @@ void EeScheduler::postEvent(EeEvent event)
      {
          std::lock_guard lock(m_eventMutex);
          m_events.push_back(event);
@@ -1746,7 +1750,24 @@ index bb22474..ba04f73 100644
      advanceGuestCycles(cycles);
      if (m_iopPendingEeCycles >= kIopBatchEeCycles)
      {
-@@ -384,6 +539,9 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+@@ -375,6 +531,16 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+         return true;
+     }
+ 
++    // Tests: SR_HURRY=<cycles>, the game is interrupted that often, wherever it is.
++    static const uint64_t hurry = [] { const char *v = std::getenv("SR_HURRY"); return v ? std::strtoull(v, nullptr, 10) : 0ull; }();
++    static uint64_t next = 0u;
++    if (hurry && m_eeCycle >= next)
++    {
++        next = m_eeCycle + hurry;
++        m_checkpointPending.store(true, std::memory_order_release);
++        return true;
++    }
++
+     const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
+     if (nextEventCycle != 0u && m_eeCycle >= nextEventCycle)
+     {
+@@ -384,6 +550,9 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
  
      if (m_eeCycle < m_sliceEndCycle)
      {
@@ -1756,7 +1777,7 @@ index bb22474..ba04f73 100644
          return false;
      }
  
-@@ -405,12 +563,24 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
+@@ -405,12 +574,24 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
      flushIopCycles();
  }
  
@@ -1783,7 +1804,7 @@ index bb22474..ba04f73 100644
      if (m_pendingEeTimerInterrupts != 0u)
      {
          m_checkpointPending.store(true, std::memory_order_release);
-@@ -419,6 +589,9 @@ void EeScheduler::advanceGuestCycles(uint32_t cycles) noexcept
+@@ -419,6 +600,9 @@ void EeScheduler::advanceGuestCycles(uint32_t cycles) noexcept
  
  void EeScheduler::flushIopCycles() noexcept
  {
@@ -1793,7 +1814,7 @@ index bb22474..ba04f73 100644
      if (m_iopPendingEeCycles == 0u)
      {
          return;
-@@ -428,6 +601,20 @@ void EeScheduler::flushIopCycles() noexcept
+@@ -428,6 +612,20 @@ void EeScheduler::flushIopCycles() noexcept
      m_runtime.advanceIopEeCycles(pending);
  }
  
@@ -1814,11 +1835,27 @@ index bb22474..ba04f73 100644
  bool EeScheduler::isExecutingGuest() const noexcept
  {
      return m_guestExecuting.load(std::memory_order_acquire);
-@@ -680,6 +867,56 @@ void EeScheduler::sleepCurrent()
+@@ -680,6 +878,91 @@ void EeScheduler::sleepCurrent()
      blockCurrent(EeWaitState{EeWaitReason::Sleep, std::monostate{}});
  }
  
++std::atomic<uint32_t> g_turns{0u}; // how often the drawing left its turn to the others
++std::atomic<uint32_t> g_waited{0u}; // the most turns in a row that were too short for them
++static uint32_t g_unfinished = 0u; // how many in a row until now (the console's thread only)
++static bool g_inTurn = false; // the drawing has left its turn (the console's thread only)
++// The thread that waits for the moment of its picture. For the game it is not asleep: a call to wake it up is kept for its next
++// real sleep, or that one would never end. (The console's thread only.)
++static int g_pacedThread = 0;
++// The game's own nap: every thread that takes one waits for the same semaphore, which remembers a single call. Two calls that come
++// before anybody waits would be one, and somebody would never wake up: this one remembers them all.
++static uint32_t g_napSema = 0u;
++static bool napsKept() { static const bool old = std::getenv("SR_OLDNAP") != nullptr; return !old; } // to compare
++struct Naps { uint32_t all, brief, early, lost, inTurn, most; std::array<uint32_t, 16> by; };
++static Naps g_naps{};
++static bool pacedKept() { static const bool old = std::getenv("SR_OLDWAKE") != nullptr; return !old; } // to compare
 +std::atomic<uint32_t> g_pictureStep{16667u}; // from one picture to the next, in microseconds: the window follows it
++bool srRacing();
++bool srRaceShown();
 +bool EeScheduler::swapPaced(uint32_t perField)
 +{
 +    assertExecutor();
@@ -1859,19 +1896,119 @@ index bb22474..ba04f73 100644
 +    if (due + step / 2u < m_eeCycle || due > m_eeCycle + step + step / 2u)
 +        due = passed + step;
 +    m_swapDue = due;
++    // Whoever is less urgent than the drawing (the thread that fills the music and the spoken lines) only gets the console while
++    // the drawing waits. A computer that cannot make all the pictures asked for never waits, and the same two seconds of music
++    // and voice played again and again. While somebody is waiting for a turn, every picture leaves them a little time.
++    static const bool greedy = std::getenv("SR_OLDSTREAM") != nullptr; // to compare
++    // Who did not finish in the last one gets a longer one: with a spoken line being read, the music was left for later.
++    const bool someone = hasReadyAtOrAbovePriority(kPriorityCount - 1);
++    static const bool even = std::getenv("SR_EVENTURNS") != nullptr; // to compare
++    // A thousandth of a second and a half of the console, nothing here when nobody uses it.
++    const uint64_t kTurn = 440000u * (even || g_unfinished == 0u ? 1u : g_unfinished == 1u ? 2u : 4u);
++    if (!greedy && due < m_eeCycle + kTurn && someone)
++    {
++        ++g_turns;
++        g_inTurn = true;
++        g_naps.inTurn = 0u;
++        scheduleEvent(m_eeCycle + kTurn, std::min(now, clock.at(due, now)), EeEvent{EeEventType::Swap, static_cast<uint32_t>(currentThread()->id), due});
++        g_pacedThread = currentThread()->id;
++        blockCurrent(EeWaitState{EeWaitReason::Sleep, std::monostate{}});
++    }
 +    if (due <= m_eeCycle + 2000u) // seven millionths of a second
 +    {
 +        m_checkpointPending.store(true, std::memory_order_release);
 +        return true;
 +    }
 +    scheduleEvent(due, clock.at(due, now), EeEvent{EeEventType::Swap, static_cast<uint32_t>(currentThread()->id), due});
++    g_pacedThread = currentThread()->id;
 +    blockCurrent(EeWaitState{EeWaitReason::Sleep, std::monostate{}});
 +}
 +
  int EeScheduler::wakeupThread(int id, bool interruptSafe)
  {
      assertExecutor();
-@@ -1774,7 +2011,10 @@ void EeScheduler::applyPendingPreemption()
+@@ -696,8 +979,14 @@ int EeScheduler::wakeupThread(int id, bool interruptSafe)
+     {
+         return KE_DORMANT;
+     }
++    if (g_pacedThread == target->id)
++    {
++        static int told = 0;
++        if (++told <= 3)
++            std::fprintf(stderr, "[turn] thread %d was called while it waited for its picture (%s)\n", target->id, pacedKept() ? "kept" : "lost");
++    }
+     if ((target->status == EeThreadStatus::Waiting || target->status == EeThreadStatus::WaitingSuspended) &&
+-        target->wait.reason == EeWaitReason::Sleep)
++        target->wait.reason == EeWaitReason::Sleep && !(g_pacedThread == target->id && pacedKept()))
+     {
+         makeReady(*target, target->id, interruptSafe);
+     }
+@@ -910,9 +1199,20 @@ int EeScheduler::signalSemaphore(int id, bool interruptSafe)
+         publishSnapshot();
+         return id;
+     }
+-    if (object->count == object->maxCount)
++    const bool nap = g_napSema != 0u && static_cast<uint32_t>(id) == g_napSema;
++    if (nap)
++        ++g_naps.early;
++    if (object->count >= object->maxCount)
+     {
+-        return KE_SEMA_OVF;
++        if (nap)
++        {
++            ++g_naps.lost;
++            static int told = 0;
++            if (++told <= 20)
++                std::fprintf(stderr, "[turn] two calls for a nap before anybody waited: %s\n", napsKept() ? "both kept" : "one lost");
++        }
++        if (!nap || !napsKept())
++            return KE_SEMA_OVF;
+     }
+     ++object->count;
+     publishSnapshot();
+@@ -947,6 +1247,14 @@ void EeScheduler::waitSemaphore(int id)
+         setReturnS32(&self->activeContext(), KE_UNKNOWN_SEMID);
+         return;
+     }
++    // Tests: SR_TESTJAM=52,1500 : so many fields after the start somebody has taken that one and never gives it back.
++    if (static const char *const jam = std::getenv("SR_TESTJAM"); jam && object->count == 1 && m_currentThreadId == 1)
++    {
++        static int left = 0, which = 0; static bool begun = false, done = false; static uint64_t from = 0;
++        if (!begun) { begun = true; std::sscanf(jam, "%d,%d", &which, &left); }
++        if (!srlobby::racing() || m_vsyncTick - m_swapTick > 30u) from = m_vsyncTick;
++        if (!done && (which == 0 || which == id) && m_vsyncTick - from > static_cast<uint64_t>(left)) { done = true; --object->count; std::fprintf(stderr, "[turn] test: call %d is taken away\n", id); }
++    }
+     if (object->count != 0)
+     {
+         --object->count;
+@@ -1103,7 +1411,25 @@ int EeScheduler::setAlarm(uint16_t ticks,
+         return KE_ERROR;
+     }
+     m_alarms.emplace(id, EeAlarm{id, ticks, handler, argument, gp, sp});
+-    const uint64_t tickCount = ticks == 0u ? 1u : static_cast<uint64_t>(ticks);
++    uint64_t tickCount = ticks == 0u ? 1u : static_cast<uint64_t>(ticks);
++    // The thread that reads the disc looks every five thousandths of a second whether the next piece has come. While the race is
++    // drawn it only gets a short turn for each picture: one piece in each, and with a spoken line to read the music came too late.
++    // Here the piece is there at once, so in such a turn it looks again right away.
++    constexpr uint32_t kSleepDone = 0x512DF0u; // the end of the game's own sleep
++    static const bool slow = std::getenv("SR_SLOWDISC") != nullptr; // to compare
++    if (handler == kSleepDone)
++    {
++        g_napSema = argument;
++        ++g_naps.all;
++        if (const GuestThread *who = currentThread(); who && who->id >= 0)
++            ++g_naps.by[std::min(who->id, 15)];
++    }
++    if (g_inTurn && !slow && handler == kSleepDone && tickCount <= 80u && currentThread() && currentThread()->currentPriority >= 8)
++    {
++        tickCount = 1u;
++        ++g_naps.brief;
++        g_naps.most = std::max(g_naps.most, ++g_naps.inTurn);
++    }
+     scheduleEvent(m_eeCycle + tickCount * kAlarmTickCycles,
+                   std::chrono::steady_clock::now() + std::chrono::microseconds(tickCount * kAlarmTickMicroseconds),
+                   EeEvent{EeEventType::Alarm, static_cast<uint32_t>(id), 0});
+@@ -1774,7 +2100,10 @@ void EeScheduler::applyPendingPreemption()
  void EeScheduler::processPendingEvents()
  {
      assertExecutor();
@@ -1883,7 +2020,7 @@ index bb22474..ba04f73 100644
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
      for (uint32_t timer = 0u; timer < 4u; ++timer)
-@@ -1784,22 +2024,26 @@ void EeScheduler::processPendingEvents()
+@@ -1784,22 +2113,26 @@ void EeScheduler::processPendingEvents()
              dispatchIrq(false, 9u + timer);
          }
      }
@@ -1921,7 +2058,7 @@ index bb22474..ba04f73 100644
      }
      applyPendingPreemption();
  }
-@@ -1813,13 +2057,14 @@ void EeScheduler::processDueDeadlines()
+@@ -1813,13 +2146,14 @@ void EeScheduler::processDueDeadlines()
          {
              std::unique_lock lock(m_eventMutex);
              const auto now = std::chrono::steady_clock::now();
@@ -1940,7 +2077,7 @@ index bb22474..ba04f73 100644
                  }
              }
  
-@@ -1831,7 +2076,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1831,7 +2165,7 @@ void EeScheduler::processDueDeadlines()
  
              if (now < pacingDeadline)
              {
@@ -1949,7 +2086,7 @@ index bb22474..ba04f73 100644
                                       { return !m_events.empty() ||
                                                m_stopRequested.load(std::memory_order_acquire); });
                  if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
-@@ -1843,9 +2088,9 @@ void EeScheduler::processDueDeadlines()
+@@ -1843,9 +2177,9 @@ void EeScheduler::processDueDeadlines()
  
              const auto pacedNow = std::chrono::steady_clock::now();
              auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
@@ -1961,7 +2098,7 @@ index bb22474..ba04f73 100644
              due.insert(due.end(),
                         std::make_move_iterator(m_deadlines.begin()),
                         std::make_move_iterator(firstFuture));
-@@ -1884,6 +2129,15 @@ void EeScheduler::processDueDeadlines()
+@@ -1884,6 +2218,15 @@ void EeScheduler::processDueDeadlines()
                  // the game faster than real time until the debt is repaid.
                  const auto now = std::chrono::steady_clock::now();
                  const auto hostBase = (now - scheduled.hostDeadline > kVBlankPeriod) ? now : scheduled.hostDeadline;
@@ -1977,25 +2114,91 @@ index bb22474..ba04f73 100644
                  scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
                                hostBase + kVBlankDuration,
                                EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
-@@ -1904,7 +2158,10 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1904,7 +2247,69 @@ void EeScheduler::processEvent(const EeEvent &event)
          requestStop();
          break;
      case EeEventType::VBlankStart:
 +        while (srcfg::paused() && !srlobby::racing() && !m_stopRequested.load(std::memory_order_acquire)) // the player opened the settings; the others would not wait
 +            std::this_thread::sleep_for(std::chrono::milliseconds(4));
          ++m_vsyncTick;
++        if (static const bool tell = std::getenv("SR_NAPS") != nullptr; tell && m_vsyncTick % 600u == 0u) // tests
++        {
++            std::fprintf(stderr, "[naps] %u, brief %u, called early %u, two at once %u, most in a turn %u; by thread", g_naps.all, g_naps.brief, g_naps.early, g_naps.lost, g_naps.most);
++            for (size_t i = 0; i < g_naps.by.size(); ++i)
++                if (g_naps.by[i])
++                    std::fprintf(stderr, " %zu:%u", i, g_naps.by[i]);
++            std::fprintf(stderr, "\n");
++            g_naps = {};
++        }
++        // A race that stands still while everything else goes on: where each of the game's own threads is.
++        if (static int told = 0; m_swapTick != 0u && m_vsyncTick - m_swapTick == 118u && srlobby::racing() && ++told <= 4)
++        {
++            std::fprintf(stderr, "[turn] no picture of the race for 2 s; running %d, paced %d, in a turn %d, naps wait for %u\n", m_currentThreadId, g_pacedThread, g_inTurn ? 1 : 0, g_napSema);
++            for (const auto &[id, t] : m_threads)
++            {
++                std::fprintf(stderr, "[turn] thread %d priority %d state %d waits for %d (%d), calls kept %u, at %x from %x, inside %zu\n", id, t.currentPriority, static_cast<int>(t.status), static_cast<int>(t.wait.reason),
++                             t.wait.reason == EeWaitReason::Semaphore ? std::get<EeSemaphoreWait>(t.wait.payload).id : 0, t.wakeupCount, t.activeContext().pc, getRegU32(&t.activeContext(), 31), t.invocations.size());
++                // The way it came: what on its stack comes right after a call.
++                std::string way;
++                const uint32_t from = getRegU32(&t.activeContext(), 29) & 0x1FFFFFCu;
++                for (uint32_t at = from, found = 0u; m_rdram && from >= 0x100000u && at < from + 0x900u && at + 4u <= PS2_RAM_SIZE && found < 24u; at += 4u)
++                {
++                    uint32_t to, before;
++                    std::memcpy(&to, m_rdram + at, 4);
++                    if (to < 0x100010u || to >= 0x583000u || (to & 3u) != 0u)
++                        continue;
++                    std::memcpy(&before, m_rdram + to - 8u, 4);
++                    if ((before >> 26) != 3u && !((before >> 26) == 0u && (before & 0x3Fu) == 9u))
++                        continue;
++                    char one[16];
++                    std::snprintf(one, sizeof(one), " %x", to);
++                    way += one;
++                    ++found;
++                }
++                std::fprintf(stderr, "[turn]   way:%s\n", way.c_str());
++            }
++        }
++        // The game itself waits for a call that nobody will make any more: the race stood still for good, for one player alone, with everything
++        // else going on. After two seconds without a picture that call is made for it, once a second, and the race goes on.
++        static const bool stuck = std::getenv("SR_OLDSTUCK") != nullptr; // to compare
++        if (const uint64_t since = m_vsyncTick - m_swapTick; !stuck && m_swapTick != 0u && since >= 120u && since % 60u == 0u && since <= 1800u && srlobby::racing() && (since >= 720u || (srRacing() && srRaceShown())))
++            if (GuestThread *game = thread(1); game && game->status == EeThreadStatus::Waiting)
++            {
++                if (game->wait.reason == EeWaitReason::Semaphore)
++                {
++                    const int id = std::get<EeSemaphoreWait>(game->wait.payload).id;
++                    std::fprintf(stderr, "[turn] the game waited %.1f s for call %d: let go\n", static_cast<double>(since) / 60.0, id);
++                    if (EeSemaphore *object = semaphore(id))
++                    {
++                        object->waiters.erase(std::remove(object->waiters.begin(), object->waiters.end(), 1), object->waiters.end());
++                        makeReady(*game, id, true);
++                    }
++                }
++                else if (game->wait.reason == EeWaitReason::Sleep && g_pacedThread != 1)
++                {
++                    std::fprintf(stderr, "[turn] the game slept %.1f s: woken\n", static_cast<double>(since) / 60.0);
++                    makeReady(*game, 0, true);
++                }
++            }
 +        peekGuest(m_rdram, currentThread(), m_vsyncTick);
          m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
          if ((m_vsyncTick & 1u) != 0u)
          {
-@@ -1942,7 +2199,19 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1942,7 +2347,26 @@ void EeScheduler::processEvent(const EeEvent &event)
      case EeEventType::ExternalWake:
          completeExternalWait(event.id, event.value, KE_OK);
          break;
 +    case EeEventType::Swap:
++        g_inTurn = false;
++        g_unfinished = currentThread() != nullptr || hasReadyAtOrAbovePriority(kPriorityCount - 1) ? g_unfinished + 1u : 0u;
++        if (g_unfinished > g_waited.load(std::memory_order_relaxed))
++            g_waited.store(g_unfinished, std::memory_order_relaxed);
 +        if (GuestThread *sleeper = thread(static_cast<int>(event.id));
-+            sleeper && (sleeper->status == EeThreadStatus::Waiting || sleeper->status == EeThreadStatus::WaitingSuspended) && sleeper->wait.reason == EeWaitReason::Sleep)
++            sleeper && (sleeper->status == EeThreadStatus::Waiting || sleeper->status == EeThreadStatus::WaitingSuspended) && sleeper->wait.reason == EeWaitReason::Sleep && (g_pacedThread == sleeper->id || !pacedKept()))
++        {
++            g_pacedThread = 0;
 +            makeReady(*sleeper, sleeper->id, true);
++        }
 +        break;
      case EeEventType::VBlankEnd:
 +        if (srgpu::on() && m_vsyncTick - m_swapTick > 2u) // by now the game has chosen the image for this field; a race shows its own
@@ -2008,7 +2211,7 @@ index bb22474..ba04f73 100644
          dispatchIrq(false, 3u);
          break;
      case EeEventType::Dmac:
-@@ -2042,7 +2311,7 @@ void EeScheduler::waitForEvent()
+@@ -2042,7 +2466,7 @@ void EeScheduler::waitForEvent()
      const bool hasTimerDeadline = timerCycles != std::numeric_limits<uint64_t>::max();
      if (m_deadlines.empty() && !hasTimerDeadline)
      {
@@ -2017,7 +2220,7 @@ index bb22474..ba04f73 100644
                         { return !m_events.empty() || m_stopRequested.load(std::memory_order_acquire); });
          return;
      }
-@@ -2061,21 +2330,33 @@ void EeScheduler::waitForEvent()
+@@ -2061,21 +2485,33 @@ void EeScheduler::waitForEvent()
                                                 return left.sequence < right.sequence;
                                             });
          deadlineCycle = next->deadlineCycle;
@@ -2055,7 +2258,7 @@ index bb22474..ba04f73 100644
      if (!signaled)
      {
          const uint64_t elapsed = deadlineCycle > m_eeCycle ? deadlineCycle - m_eeCycle : 0u;
-@@ -2095,12 +2376,14 @@ void EeScheduler::scheduleEvent(uint64_t deadlineCycle,
+@@ -2095,12 +2531,14 @@ void EeScheduler::scheduleEvent(uint64_t deadlineCycle,
                                  std::chrono::steady_clock::time_point hostDeadline,
                                  EeEvent event)
  {
@@ -2071,7 +2274,7 @@ index bb22474..ba04f73 100644
  }
  
  void EeScheduler::updateNextDeadline()
-@@ -2120,6 +2403,8 @@ void EeScheduler::updateNextDeadline()
+@@ -2120,6 +2558,8 @@ void EeScheduler::updateNextDeadline()
                                           return left.sequence < right.sequence;
                                       });
      m_nextDeadlineCycle.store(it->deadlineCycle, std::memory_order_release);
@@ -2868,7 +3071,7 @@ index c0507c7..7d60b91 100644
      pkt.pathId = pathId;
      pkt.path2DirectHl = (pathId == GifPathId::Path2) && path2DirectHl;
 diff --git a/ps2xRuntime/src/lib/ps2_audio_stream.cpp b/ps2xRuntime/src/lib/ps2_audio_stream.cpp
-index 70af41d..56c6ea1 100644
+index 70af41d..090bcee 100644
 --- a/ps2xRuntime/src/lib/ps2_audio_stream.cpp
 +++ b/ps2xRuntime/src/lib/ps2_audio_stream.cpp
 @@ -1,3 +1,11 @@
@@ -2883,7 +3086,7 @@ index 70af41d..56c6ea1 100644
  #include "ps2_audio_stream.h"
  
  #include "ps2_host_backend.h"
-@@ -10,8 +18,13 @@
+@@ -10,13 +18,19 @@
  #include <cstdlib>
  #include <cstring>
  
@@ -2898,7 +3101,13 @@ index 70af41d..56c6ea1 100644
        m_capacity(capacityFrames + 1u),
        m_prebuffer(std::min(prebufferFrames, capacityFrames)),
        m_maxLatency(std::min(maxLatencyFrames, capacityFrames)),
-@@ -36,7 +49,7 @@ size_t Spu2FrameRing::push(const int16_t *samples, size_t frames)
+       m_targetLatency(std::min(targetLatencyFrames, capacityFrames))
+ {
++    m_goal.store(m_targetLatency, std::memory_order_relaxed);
+ }
+ 
+ size_t Spu2FrameRing::available() const noexcept
+@@ -36,7 +50,7 @@ size_t Spu2FrameRing::push(const int16_t *samples, size_t frames)
      {
          const size_t index = (write + i) % m_capacity;
          const size_t run = std::min(count - i, m_capacity - index);
@@ -2907,16 +3116,61 @@ index 70af41d..56c6ea1 100644
          i += run;
      }
      m_writeIndex.store((write + count) % m_capacity, std::memory_order_release);
-@@ -51,7 +64,7 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
+@@ -49,12 +63,30 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
+     const size_t write = m_writeIndex.load(std::memory_order_acquire);
+     size_t queued = (write + m_capacity - read) % m_capacity;
  
-     if (m_starving && queued < m_prebuffer)
+-    if (m_starving && queued < m_prebuffer)
++    constexpr size_t kMillisecond = 48u;
++    size_t goal = m_goal.load(std::memory_order_relaxed);
++    if (m_starving && queued < std::max(m_prebuffer, goal * 3u / 4u))
      {
 -        std::memset(out, 0, frames * 2u * sizeof(int16_t));
 +        std::memset(out, 0, frames * kChannels * sizeof(int16_t));
++        m_dry += frames;
          return 0u;
      }
++    if (m_starving)
++    {
++        // A short hole is a picture that took too long: more is kept from now on. A long one is a pause or a loading screen.
++        if (m_targetLatency != 0u && m_dry > 0u && m_dry < 150u * kMillisecond && m_well > 0u)
++            goal = std::min(goal + 15u * kMillisecond, std::max(m_targetLatency, 100u * kMillisecond));
++        m_dry = m_well = 0u;
++        m_level.store(static_cast<double>(queued), std::memory_order_relaxed);
++    }
      m_starving = false;
-@@ -86,11 +99,11 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
++    m_well += frames;
++    if (m_targetLatency != 0u && goal > m_targetLatency && m_well > 20000u * kMillisecond)
++    {
++        goal = std::max(m_targetLatency, goal - 5u * kMillisecond);
++        m_well = 1u;
++    }
++    m_goal.store(goal, std::memory_order_relaxed);
+ 
+     if (queued > m_maxLatency)
+     {
+@@ -62,16 +94,17 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
+         read = (read + queued - m_maxLatency) % m_capacity;
+         queued = m_maxLatency;
+     }
++    const double level = m_level.load(std::memory_order_relaxed) + (static_cast<double>(queued) - m_level.load(std::memory_order_relaxed)) * std::min(1.0, static_cast<double>(frames) / (300.0 * kMillisecond));
++    m_level.store(level, std::memory_order_relaxed);
+ 
+     // Playback rate: 1.0 within 10% of the target, otherwise up to 5% faster (queue long) or slower
+-    // (queue short). The rate only moves with the fill level, so steady producers converge quietly.
++    // (queue short). The rate only moves with the evened out fill level, so steady producers converge quietly.
+     double ratio = 1.0;
+     if (m_targetLatency != 0u)
+     {
+         constexpr double kDeadBand = 0.1;
+         constexpr double kMaxDeviation = 0.05;
+-        const double deviation = (static_cast<double>(queued) - static_cast<double>(m_targetLatency)) /
+-                                 static_cast<double>(m_targetLatency);
++        const double deviation = (level - static_cast<double>(goal)) / static_cast<double>(goal);
+         if (deviation > kDeadBand || deviation < -kDeadBand)
+             ratio = 1.0 + std::clamp(deviation, -1.0, 1.0) * kMaxDeviation;
+     }
+@@ -86,11 +119,11 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
              break;
          const size_t index0 = (read + base) % m_capacity;
          const size_t index1 = (read + base + 1u) % m_capacity;
@@ -2932,7 +3186,7 @@ index 70af41d..56c6ea1 100644
          }
          ++produced;
          phase += ratio;
-@@ -103,7 +116,7 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
+@@ -103,7 +136,7 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
  
      if (produced < frames)
      {
@@ -2941,7 +3195,24 @@ index 70af41d..56c6ea1 100644
          m_starving = true;
          m_phase = 0.0;
          m_underruns.fetch_add(1u, std::memory_order_relaxed);
-@@ -125,7 +138,87 @@ namespace
+@@ -114,18 +147,98 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
+ namespace
+ {
+     constexpr unsigned int kSpu2SampleRate = 48000u;
+-    // 250 ms of headroom, 40 ms to (re)start, playback rate held around 100 ms of queue, and never more
+-    // than 200 ms behind the game. A 5% rate swing covers the few percent the IOP's emulated 48 kHz
+-    // drifts from the device (fast at the title, slow when the EE misses vblanks) without cutting audio.
++    // 250 ms of headroom, 30 ms to (re)start, playback rate held around 45 ms of queue (it was 100, and blows and voices were
++    // heard late), more only where that runs dry, and never more than 140 ms behind the game. A 5% rate swing covers the few percent the
++    // IOP's emulated 48 kHz drifts from the device (fast at the title, slow when the EE misses vblanks) without cutting audio.
+     constexpr size_t kRingFrames = kSpu2SampleRate / 4u;
+-    constexpr size_t kPrebufferFrames = kSpu2SampleRate / 25u;
+-    constexpr size_t kTargetLatencyFrames = kSpu2SampleRate / 10u;
+-    constexpr size_t kMaxLatencyFrames = kSpu2SampleRate / 5u;
++    constexpr size_t kPrebufferFrames = kSpu2SampleRate * 30u / 1000u;
++    constexpr size_t kTargetLatencyFrames = kSpu2SampleRate * 45u / 1000u;
++    constexpr size_t kMaxLatencyFrames = kSpu2SampleRate * 140u / 1000u;
+ 
      // raylib audio callbacks carry no user pointer.
      std::atomic<Spu2FrameRing *> g_activeRing{nullptr};
  
@@ -3029,7 +3300,7 @@ index 70af41d..56c6ea1 100644
      void fillHostAudio(void *buffer, unsigned int frames)
      {
          Spu2FrameRing *ring = g_activeRing.load(std::memory_order_acquire);
-@@ -134,7 +227,54 @@ namespace
+@@ -134,7 +247,54 @@ namespace
              std::memset(buffer, 0, static_cast<size_t>(frames) * 2u * sizeof(int16_t));
              return;
          }
@@ -3085,7 +3356,21 @@ index 70af41d..56c6ea1 100644
      }
  #endif
  }
-@@ -241,7 +381,12 @@ namespace
+@@ -149,6 +309,13 @@ uint64_t spu2AudioPushedFrames()
+     return g_pushedFrames.load(std::memory_order_relaxed);
+ }
+ 
++void spu2AudioQueue(double &level, double &target)
++{
++    const Spu2FrameRing *ring = g_activeRing.load(std::memory_order_acquire);
++    level = ring ? ring->level() / 48.0 : 0.0;
++    target = ring ? static_cast<double>(ring->target()) / 48.0 : 0.0;
++}
++
+ uint64_t spu2AudioUnderruns()
+ {
+     const Spu2FrameRing *ring = g_activeRing.load(std::memory_order_acquire);
+@@ -241,7 +408,12 @@ namespace
          {
              if (!m_file || frames == 0u)
                  return;
@@ -3100,7 +3385,7 @@ index 70af41d..56c6ea1 100644
              // Keep the header valid so a killed process still leaves a playable file.
              writeHeader();
 diff --git a/ps2xRuntime/src/lib/ps2_audio_stream.h b/ps2xRuntime/src/lib/ps2_audio_stream.h
-index e6282b5..ccf9542 100644
+index e6282b5..7fc9a85 100644
 --- a/ps2xRuntime/src/lib/ps2_audio_stream.h
 +++ b/ps2xRuntime/src/lib/ps2_audio_stream.h
 @@ -6,7 +6,7 @@
@@ -3112,6 +3397,36 @@ index e6282b5..ccf9542 100644
  // thread and the host audio callback drains it, so neither side ever blocks the other.
  class Spu2FrameRing
  {
+@@ -29,6 +29,8 @@ public:
+     [[nodiscard]] size_t available() const noexcept;
+     [[nodiscard]] uint64_t underruns() const noexcept { return m_underruns.load(std::memory_order_relaxed); }
+     [[nodiscard]] uint64_t latencyDroppedFrames() const noexcept { return m_latencyDroppedFrames.load(std::memory_order_relaxed); }
++    [[nodiscard]] double level() const noexcept { return m_level.load(std::memory_order_relaxed); }           // frames waiting, evened out
++    [[nodiscard]] size_t target() const noexcept { return m_goal.load(std::memory_order_relaxed); }            // frames that should be waiting
+ 
+ private:
+     std::vector<int16_t> m_samples;
+@@ -37,6 +39,12 @@ private:
+     size_t m_maxLatency;
+     size_t m_targetLatency;
+     double m_phase = 0.0; // fractional read position for resampling
++    // How much sound waits is how late it is heard. It begins short; every time it runs dry in the middle of the game it gets
++    // a little longer, and slowly short again when all goes well: late only as much as this computer needs.
++    std::atomic<double> m_level{0.0};
++    std::atomic<size_t> m_goal{0};
++    size_t m_dry = 0u;  // frames of silence since it ran dry
++    size_t m_well = 0u; // frames played since
+     std::atomic<size_t> m_readIndex{0};
+     std::atomic<size_t> m_writeIndex{0};
+     bool m_starving = true;
+@@ -48,6 +56,7 @@ private:
+ // skipped because the game ran more than the latency budget ahead of the device. Both are audible.
+ uint64_t spu2AudioPushedFrames();
+ uint64_t spu2AudioUnderruns();
++void spu2AudioQueue(double &level, double &target); // thousandths of a second of sound waiting, and how many should be
+ uint64_t spu2AudioLatencyDroppedFrames();
+ 
+ // Plays SPU2 output through the host audio device.
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
 index 113b1b2..fabb26a 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
@@ -3872,7 +4187,7 @@ index 8590f14..3416fc6 100644
      data[3] = static_cast<uint8_t>(btns >> 8);
      return true;
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..8361761 100644
+index e60e0ba..99681bb 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,3 +1,15 @@
@@ -3909,12 +4224,13 @@ index e60e0ba..8361761 100644
  
      constexpr uint32_t COP0_CAUSE_EXCCODE_MASK = 0x0000007Cu;
      constexpr uint32_t COP0_CAUSE_BD = 0x80000000u;
-@@ -377,6 +391,40 @@ namespace
+@@ -377,6 +391,50 @@ namespace
      }
  }
  
 +// The window follows the game: it draws again when there is a new picture (or 30 times a second without one).
 +extern std::atomic<uint32_t> g_pictureStep;
++bool srRaceOn();
 +static void waitForPicture()
 +{
 +    static uint64_t shown = ~0ull;
@@ -3922,7 +4238,7 @@ index e60e0ba..8361761 100644
 +    // step waits for late ones and then creeps back, so that no more delay is kept than the unevenness asks for.
 +    static std::chrono::steady_clock::time_point due;
 +    static const bool even = std::getenv("SR_UNEVEN") == nullptr; // to compare
-+    const auto step = std::chrono::microseconds(g_pictureStep.load(std::memory_order_relaxed)), creep = std::chrono::microseconds(40);
++    const auto asked = std::chrono::microseconds(g_pictureStep.load(std::memory_order_relaxed)), creep = std::chrono::microseconds(40);
 +    const auto start = std::chrono::steady_clock::now();
 +    for (;;)
 +    {
@@ -3934,6 +4250,15 @@ index e60e0ba..8361761 100644
 +        {
 +            shown = frame.id;
 +            const auto ready = std::chrono::steady_clock::now();
++            // A card that cannot make all the pictures asked for makes them now in 12, now in 18 thousandths: the step is then what they take on the whole.
++            static std::chrono::steady_clock::time_point last;
++            static float usual = 0.0f;
++            const float took = std::chrono::duration<float, std::micro>(ready - last).count();
++            last = ready;
++            if (took < 60000.0f) usual = usual > 0.0f ? usual + (took - usual) * 0.04f : took;
++            static const bool own = std::getenv("SR_OWNSTEP") == nullptr; // to compare
++            const auto pace = own && usual > 1.04f * static_cast<float>(asked.count()) ? std::chrono::microseconds(static_cast<int64_t>(std::min(usual, 34000.0f))) : asked;
++            const auto step = pace;
 +            due += step - creep;
 +            if (due < ready || due > ready + step * 3 / 4 || !even)
 +                due = ready;
@@ -3950,10 +4275,28 @@ index e60e0ba..8361761 100644
  static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
  {
      static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
-@@ -439,6 +487,35 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
-             }
-         }
-     }
+@@ -417,8 +475,12 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+                 const uint64_t underruns = spu2AudioUnderruns();
+                 const uint64_t audioDrops = spu2AudioLatencyDroppedFrames();
+                 const uint64_t pushed = spu2AudioPushedFrames();
++                extern std::atomic<uint32_t> g_turns; static uint32_t s_lastTurns = 0u; const uint32_t turns = g_turns.load(std::memory_order_relaxed);
++                extern std::atomic<uint32_t> g_waited; const uint32_t waited = g_waited.exchange(0u, std::memory_order_relaxed);
++                double waits = 0.0, wanted = 0.0; spu2AudioQueue(waits, wanted);
+                 std::fprintf(stderr,
+-                             "[perf] vsync=%llu guest_vps=%.1f host_fps=%.1f black_frames=%u last_black(tick=%llu dispfbp=0x%x srcfbp=0x%x) audio_rate=%.0f audio_underruns=+%llu audio_dropped_frames=+%llu\n",
++                             "[perf] sound waits %.0f of %.0f ms, turns=+%u waited=%u vsync=%llu guest_vps=%.1f host_fps=%.1f black_frames=%u last_black(tick=%llu dispfbp=0x%x srcfbp=0x%x) audio_rate=%.0f audio_underruns=+%llu audio_dropped_frames=+%llu\n",
++                             waits, wanted, turns - s_lastTurns, waited,
+                              static_cast<unsigned long long>(currentTick),
+                              static_cast<double>(currentTick - s_lastTick) / elapsed,
+                              static_cast<double>(s_hostFrames) / elapsed,
+@@ -436,8 +498,38 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+                 s_lastUnderruns = underruns;
+                 s_lastAudioDrops = audioDrops;
+                 s_lastPushed = pushed;
++                s_lastTurns = turns;
++            }
++        }
++    }
 +    if (srgpu::on())
 +    {
 +        static uint64_t shownId = ~0ull;
@@ -3976,17 +4319,16 @@ index e60e0ba..8361761 100644
 +                shownId = frame.id;
 +                srview::counted();
 +                srfall::picture();
-+            }
+             }
 +            srgpu::unlockFrame();
-+        }
+         }
 +        outWidth = static_cast<uint32_t>(tex.width);
 +        outHeight = static_cast<uint32_t>(tex.height);
 +        return;
-+    }
+     }
      const bool needsLatch = !s_hasLatchedInitialFrame || currentTick != s_lastPresentationTick;
      if (needsLatch)
-     {
-@@ -754,6 +831,14 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -754,6 +846,14 @@ bool PS2Runtime::syncCoreSubsystems()
      m_memory.setGifArbiter(&m_gifArbiter);
      m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
                                   {
@@ -4001,7 +4343,7 @@ index e60e0ba..8361761 100644
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
                                       {
-@@ -772,6 +857,14 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -772,6 +872,14 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
      m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
                                   {
@@ -4016,7 +4358,7 @@ index e60e0ba..8361761 100644
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
                                       {
-@@ -816,11 +909,18 @@ bool PS2Runtime::initialize(const char *title)
+@@ -816,11 +924,18 @@ bool PS2Runtime::initialize(const char *title)
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
  #else
          SetConfigFlags(FLAG_WINDOW_RESIZABLE);
@@ -4036,7 +4378,7 @@ index e60e0ba..8361761 100644
          if (m_debugUiInitCallback)
          {
              m_debugUiInitCallback(*this, m_debugUiUserData);
-@@ -1148,6 +1248,12 @@ void PS2Runtime::configureIoPathsFromElf(const std::string &elfPath)
+@@ -1148,6 +1263,12 @@ void PS2Runtime::configureIoPathsFromElf(const std::string &elfPath)
          paths.cdRoot = paths.elfDirectory;
          paths.mcRoot = paths.elfDirectory / "mc0";
      }
@@ -4049,7 +4391,7 @@ index e60e0ba..8361761 100644
  
      setIoPaths(paths);
  }
-@@ -1218,6 +1324,38 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
+@@ -1218,6 +1339,38 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
      }
  }
  
@@ -4088,7 +4430,7 @@ index e60e0ba..8361761 100644
  PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
  {
      pushDispatchPc(address);
-@@ -1280,6 +1418,8 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
+@@ -1280,6 +1433,8 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
      // targets after the first would otherwise hide every later one, so report the first few.
      constexpr uint32_t kMaxMissingFunctionReports = 16u;
      const uint32_t reportIndex = m_missingFunctionReports.fetch_add(1u, std::memory_order_acq_rel);
@@ -4097,7 +4439,7 @@ index e60e0ba..8361761 100644
      const bool firstReport = reportIndex < kMaxMissingFunctionReports;
      const bool breakOnce = reportIndex == 0u;
  
-@@ -1447,21 +1587,28 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1447,21 +1602,28 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      // this charge bounds straight-line call chains that have no local loop.
      if (m_eeScheduler && m_eeScheduler->checkpointDue(EeScheduler::kGuestDispatchCycles))
      {
@@ -4128,7 +4470,7 @@ index e60e0ba..8361761 100644
      {
          reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
  
-@@ -1483,21 +1630,25 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1483,21 +1645,25 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
          return false;
      }
  
@@ -4164,7 +4506,7 @@ index e60e0ba..8361761 100644
  }
  
  void PS2Runtime::SignalException(R5900Context *ctx, PS2Exception exception)
-@@ -2271,6 +2422,7 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
+@@ -2271,6 +2437,7 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
      ps2TraceGuestWrite(rdram, GIF_TADR, 4u, tadr, 0u, "WRITE32", ctx);
      m_memory.writeIORegister(GIF_TADR, tadr);
      ps2TraceGuestWrite(rdram, GIF_CHCR, 4u, chcr, 0u, "WRITE32", ctx);
@@ -4172,7 +4514,7 @@ index e60e0ba..8361761 100644
      if (m_memory.tryProcessNativeGifImageUploadChain(m_gs, tadr, chcr))
      {
          drainCompletedDmacHandlers(rdram);
-@@ -2317,7 +2469,10 @@ void PS2Runtime::postEeEvent(EeEvent event)
+@@ -2317,7 +2484,10 @@ void PS2Runtime::postEeEvent(EeEvent event)
  
  bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
  {
@@ -4184,7 +4526,7 @@ index e60e0ba..8361761 100644
  }
  
  [[noreturn]] void PS2Runtime::eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc)
-@@ -2474,7 +2629,7 @@ void PS2Runtime::run()
+@@ -2474,7 +2644,7 @@ void PS2Runtime::run()
      // drawing on the game thread.
      {
          const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
@@ -4193,7 +4535,7 @@ index e60e0ba..8361761 100644
          {
              auto backend = std::make_unique<GSCpuBackend>();
              backend->SetAsync(true);
-@@ -2483,6 +2638,26 @@ void PS2Runtime::run()
+@@ -2483,6 +2653,26 @@ void PS2Runtime::run()
          }
      }
  
@@ -4220,7 +4562,7 @@ index e60e0ba..8361761 100644
      std::thread gameThread([&]()
                             {
          ThreadNaming::SetCurrentThreadName("GameThread");
-@@ -2539,35 +2714,63 @@ void PS2Runtime::run()
+@@ -2539,35 +2729,79 @@ void PS2Runtime::run()
  
              }
          });
@@ -4254,8 +4596,11 @@ index e60e0ba..8361761 100644
 -            dstHeight};
 -        DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
 +        srview::draw(frameTex, presentWidth, presentHeight);
++        const auto part1 = PaceClock::now();
 +        srcount::draw(GetRenderWidth(), GetRenderHeight());
++        const auto part2 = PaceClock::now();
 +        srlobby::draw(GetRenderWidth(), GetRenderHeight());
++        const auto part3 = PaceClock::now();
 +        if (srcfg::get().fps && srlobby::masks())
 +            srmeter::draw(srcfg::get().fps, 0.56f); // the menus cover the picture, and with it the number
 +        srview::photo();
@@ -4265,6 +4610,19 @@ index e60e0ba..8361761 100644
          }
 +        const auto pace3 = PaceClock::now();
          EndDrawing();
++        {
++            // In the race a picture that came very late says in the log which part held it up.
++            static PaceClock::time_point last = PaceClock::now();
++            static int told = 0;
++            const auto now = PaceClock::now();
++            const auto ms = [](auto a, auto b) { return std::chrono::duration<float, std::milli>(b - a).count(); };
++            if (const float gap = ms(last, now); gap > 45.0f && told < 60 && srRaceOn() && !srcfg::paused())
++            {
++                ++told;
++                std::fprintf(stderr, "[late] %.1f ms from one picture to the next: %.1f waiting for the card, %.1f copying, %.1f drawing (%.1f, %.1f, %.1f, %.1f), %.1f showing\n", gap, ms(pace0, pace1), ms(pace1, pace2), ms(pace2, pace3), ms(pace2, part1), ms(part1, part2), ms(part2, part3), ms(part3, pace3), ms(pace3, now));
++            }
++            last = now;
++        }
 +        if (pace)
 +        {
 +            static PaceClock::time_point before = PaceClock::now();
@@ -4280,7 +4638,7 @@ index e60e0ba..8361761 100644
 +            std::snprintf(one, sizeof one, " %.1f", gap);
 +            each += one;
 +            if (gap > 26.0f)
-+                std::fprintf(stderr, "[pace] at=%.2f gap=%.1f wait=%.1f upload=%.1f draw=%.1f show=%.1f\n", ms(paceStart, now) / 1000.0f, gap, ms(pace0, pace1), ms(pace1, pace2), ms(pace2, pace3), ms(pace3, now));
++                std::fprintf(stderr, "[pace] at=%.2f gap=%.1f wait=%.1f upload=%.1f draw=%.1f show=%.1f (picture %.1f, count %.1f, lobby %.1f, rest %.1f)\n", ms(paceStart, now) / 1000.0f, gap, ms(pace0, pace1), ms(pace1, pace2), ms(pace2, pace3), ms(pace3, now), ms(pace2, part1), ms(part1, part2), ms(part2, part3), ms(part3, pace3));
 +            if (++count % 60 == 0)
 +            {
 +                std::fprintf(stderr, "[pace] at=%.2f worst of 60=%.1f\n", ms(paceStart, now) / 1000.0f, worst);
@@ -4298,7 +4656,7 @@ index e60e0ba..8361761 100644
              requestStop();
              break;
          }
-@@ -2577,6 +2780,7 @@ void PS2Runtime::run()
+@@ -2577,6 +2811,7 @@ void PS2Runtime::run()
      if (gameThread.joinable())
      {
          gameThread.join();
@@ -4306,7 +4664,7 @@ index e60e0ba..8361761 100644
      }
  
      if (m_debugUiInitialized && m_debugUiShutdownCallback)
-@@ -2584,6 +2788,9 @@ void PS2Runtime::run()
+@@ -2584,6 +2819,9 @@ void PS2Runtime::run()
          m_debugUiShutdownCallback(*this, m_debugUiUserData);
          m_debugUiInitialized = false;
      }
@@ -4435,10 +4793,11 @@ index aff25e6..ee856b5 100644
      return true;
  }
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-index a3280a8..ca9e437 100644
+index a3280a8..e90db6f 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-@@ -1,7 +1,13 @@
+@@ -1,7 +1,14 @@
++#include <array>
 +#include <cstdlib>
 +#include <cstdio>
  // Based on Blackline Interactive implementation
@@ -4452,7 +4811,7 @@ index a3280a8..ca9e437 100644
  
  enum VIFCmd : uint8_t
  {
-@@ -81,6 +87,110 @@ namespace
+@@ -81,6 +88,110 @@ namespace
          return 0u;
      }
  
@@ -4563,7 +4922,7 @@ index a3280a8..ca9e437 100644
      void uploadMicroMemory(uint8_t *micro, uint32_t microSize, uint32_t address,
                             const uint8_t *data, uint32_t size)
      {
-@@ -287,6 +397,336 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -287,6 +398,354 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
      }
  }
  
@@ -4768,7 +5127,25 @@ index a3280a8..ca9e437 100644
 +        if (!aside && ((what == 0x51u && srDrawnInto == 0x180u) || (what == 0x52u && srDrawnInto != 0x180u)))
 +            return 2;
 +        if (what == 0x52u)
-+            return 0;
++        {
++            // The new cars are wider and taller than the ones of the game, and closed all around: as they are, their shadow comes out at the sides and behind as a black stain. The form it is made
++            // from is drawn in and lowered, and what is seen of it on the track is no more than that of the original. Here and not in the files of the cars, so it stays when one is made again.
++            static const std::array<float, 3> small = [] { std::array<float, 3> v{0.76f, 0.40f, 0.80f}; if (const char *const text = std::getenv("SR_V2SHADOW")) std::sscanf(text, "%f,%f,%f", &v[0], &v[1], &v[2]); return v; }(); // tests: across, up, along
++            if (length > sizeof(g_srMade) || aside)
++                return 0;
++            std::memcpy(g_srMade, from, length);
++            for (uint32_t i = 0; i < n; ++i)
++            {
++                float v[3];
++                uint8_t *const o = g_srMade + points + 8u + 16u * i;
++                std::memcpy(v, o, 12u);
++                for (int k = 0; k < 3; ++k)
++                    v[k] *= small[size_t(k)]; // the ground is at 0
++                std::memcpy(o, v, 12u);
++            }
++            made = length;
++            return 1;
++        }
 +        static const bool off = std::getenv("SR_CUTOFF") != nullptr;
 +        if (off)
 +            return 0;
@@ -4900,7 +5277,7 @@ index a3280a8..ca9e437 100644
  void PS2Memory::processVIF1Data(uint32_t srcPhys, uint32_t sizeBytes)
  {
      if (sizeBytes == 0u || srcPhys >= PS2_RAM_SIZE)
-@@ -299,12 +739,152 @@ void PS2Memory::processVIF1Data(uint32_t srcPhys, uint32_t sizeBytes)
+@@ -299,12 +758,152 @@ void PS2Memory::processVIF1Data(uint32_t srcPhys, uint32_t sizeBytes)
      processVIF1Data(m_rdram + srcPhys, sizeBytes);
  }
  
@@ -5053,7 +5430,7 @@ index a3280a8..ca9e437 100644
  
      while (pos + 4 <= sizeBytes)
      {
-@@ -335,6 +915,9 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -335,6 +934,9 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              continue;
          }
  
@@ -5063,7 +5440,7 @@ index a3280a8..ca9e437 100644
          uint32_t cmd;
          memcpy(&cmd, data + pos, 4);
          pos += 4;
-@@ -344,11 +927,16 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -344,11 +946,16 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
          uint8_t num = (cmd >> 16) & 0xFF;
          const bool irq = (cmd & 0x80000000u) != 0u;
  
@@ -5080,7 +5457,7 @@ index a3280a8..ca9e437 100644
  
          if (opcode == VIF_NOP)
          {
-@@ -420,8 +1008,13 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -420,8 +1027,13 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                  vif1_regs.tops = (vif1_regs.base + vif1_regs.ofst) & 0x3FFu;
              vif1_regs.stat ^= (1u << 7); // toggle DBF
  
@@ -5094,7 +5471,7 @@ index a3280a8..ca9e437 100644
              continue;
          }
          else if (opcode == VIF_MSCNT)
-@@ -438,8 +1031,12 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -438,8 +1050,12 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                  vif1_regs.tops = (vif1_regs.base + vif1_regs.ofst) & 0x3FFu;
              vif1_regs.stat ^= (1u << 7); // toggle DBF
  
@@ -5108,7 +5485,7 @@ index a3280a8..ca9e437 100644
              continue;
          }
          else if (opcode == VIF_STMASK)
-@@ -477,7 +1074,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -477,7 +1093,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              if (sizeBytes - pos < mpgBytes)
                  break;
  
@@ -5118,7 +5495,7 @@ index a3280a8..ca9e437 100644
              {
                  uploadMicroMemory(m_vu1Code, PS2_VU1_CODE_SIZE, destAddr, data + pos, mpgBytes);
                  markVU1CodeModified();
-@@ -518,6 +1116,24 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -518,6 +1135,24 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
          }
          else if ((opcode & 0x60) == 0x60)
          {
@@ -5143,7 +5520,7 @@ index a3280a8..ca9e437 100644
              uint8_t vn = (opcode >> 2) & 0x3;
              uint8_t vl = opcode & 0x3;
              const bool maskEnable = (opcode & 0x10u) != 0u;
-@@ -548,10 +1164,14 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -548,10 +1183,14 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              // STCYCL controls write cycles for UNPACK.
              uint32_t cl = vif1_regs.cycle & 0xFFu;
              uint32_t wl = (vif1_regs.cycle >> 8) & 0xFFu;
@@ -5160,7 +5537,7 @@ index a3280a8..ca9e437 100644
  
              uint32_t sourceVectorCount = writeVectorCount;
              if (cl < wl)
-@@ -572,7 +1192,98 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -572,7 +1211,98 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
  
              const bool zeroExtend = (imm & 0x4000u) != 0u;
  
@@ -5260,7 +5637,7 @@ index a3280a8..ca9e437 100644
              {
                  const uint8_t *srcBase = data + pos;
                  uint32_t srcIndex = 0u;
-@@ -769,6 +1480,30 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -769,6 +1499,30 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                      std::memcpy(m_vu1Data + destOff, lanes, sizeof(lanes));
                  }
              }
@@ -5291,7 +5668,7 @@ index a3280a8..ca9e437 100644
              pos += totalBytes;
  
              if (pos > sizeBytes)
-@@ -780,4 +1515,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -780,4 +1534,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              continue;
          }
      }

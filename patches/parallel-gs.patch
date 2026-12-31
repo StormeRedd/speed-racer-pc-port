@@ -1,5 +1,5 @@
 diff --git a/gs/gs_interface.cpp b/gs/gs_interface.cpp
-index ea00016..d9ee936 100644
+index ea00016..172d3aa 100644
 --- a/gs/gs_interface.cpp
 +++ b/gs/gs_interface.cpp
 @@ -1,10 +1,18 @@
@@ -42,7 +42,16 @@ index ea00016..d9ee936 100644
  	super_sampling = SuperSampling(std::min<uint32_t>(
  			uint32_t(super_sampling), uint32_t(renderer.get_max_supported_super_sampling())));
  
-@@ -743,6 +758,8 @@ void GSInterface::handle_clut_upload(uint32_t ctx_index)
+@@ -306,6 +321,8 @@ void GSInterface::flush_render_pass(FlushReason reason)
+ 
+ 		TRACE_HEADER("FLUSH RENDER", rp);
+ 	}
++	else
++		renderer.forget_texture_analysis();
+ 
+ 	// If we used memoization of CLUT and ended on an old instance, we need to notify the renderer
+ 	// so it uses the current index as read input to future updates.
+@@ -743,6 +760,8 @@ void GSInterface::handle_clut_upload(uint32_t ctx_index)
  	}
  
  	render_pass.clut_instance = renderer.update_palette_cache(palette_desc);
@@ -51,7 +60,7 @@ index ea00016..d9ee936 100644
  	bool replacing_clut = render_pass.latest_clut_instance == render_pass.clut_instance;
  	render_pass.latest_clut_instance = render_pass.clut_instance;
  	mark_texture_state_dirty();
-@@ -855,22 +872,136 @@ void GSInterface::shift_vertex_queue()
+@@ -855,22 +874,136 @@ void GSInterface::shift_vertex_queue()
  	}
  }
  
@@ -198,7 +207,7 @@ index ea00016..d9ee936 100644
  
  	vertex_queue.count++;
  	TRACE_INDEXED("VERT", vertex_queue.count, xyz);
-@@ -883,16 +1014,8 @@ void GSInterface::vertex_kick_xyzf(Reg64<XYZFBits> xyzf)
+@@ -883,16 +1016,8 @@ void GSInterface::vertex_kick_xyzf(Reg64<XYZFBits> xyzf)
  	auto &pos = vertex_queue.pos[vertex_queue.count];
  	auto &attr = vertex_queue.attr[vertex_queue.count];
  
@@ -217,7 +226,7 @@ index ea00016..d9ee936 100644
  
  	vertex_queue.count++;
  	TRACE_INDEXED("VERT", vertex_queue.count, xyzf);
-@@ -1225,8 +1348,16 @@ void GSInterface::forget_in_render_pass_memoization()
+@@ -1225,8 +1350,16 @@ void GSInterface::forget_in_render_pass_memoization()
  	mark_texture_state_dirty();
  }
  
@@ -234,7 +243,7 @@ index ea00016..d9ee936 100644
  	// If we're debugging we don't want the confusion of aliased image handles.
  	// It screws with debug label names.
  	if (!debug_mode.feedback_render_target)
-@@ -1618,6 +1749,8 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1618,6 +1751,8 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  	// live as long as we can maintain the render pass.
  	hasher.u64(desc.palette_bank);
  	hasher.u32(desc.samples);
@@ -243,7 +252,7 @@ index ea00016..d9ee936 100644
  	auto *cached_index = render_pass.texture_map.find(hasher.get());
  
  	// For explicit feedback, we have to be super careful, and we skip these checks.
-@@ -1706,7 +1839,11 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1706,7 +1841,11 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  		{
  			TRACE("CACHE IMAGE", desc);
  			desc.hash = hasher.get();
@@ -256,7 +265,7 @@ index ea00016..d9ee936 100644
  
  			// Long-term references can persist across render passes, and intended for normal resource textures.
  			// They will generally be invalidated when it's overwritten by a copy or FB write.
-@@ -1726,7 +1863,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1726,7 +1865,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  				{
  					if (tracker.register_cached_texture(state_tracker.tex.page_rects, desc.rect.levels,
  														csa_mask, render_pass.clut_instance,
@@ -265,7 +274,7 @@ index ea00016..d9ee936 100644
  					{
  						renderer.promote_cached_texture_upload_cpu(state_tracker.tex.page_rects[0]);
  					}
-@@ -1740,9 +1877,10 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1740,9 +1879,10 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  				recycle_image_handle(image);
  			}
  
@@ -279,7 +288,7 @@ index ea00016..d9ee936 100644
  		}
  
  		texture_index = render_pass.tex_infos.size();
-@@ -1761,14 +1899,16 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1761,14 +1901,16 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  
  		TextureInfo info = {};
  		info.view = &image->get_view();
@@ -300,7 +309,7 @@ index ea00016..d9ee936 100644
  		}
  		else if (uint32_t(desc.clamp.desc.WMS) == CLAMPBits::REGION_CLAMP)
  		{
-@@ -1779,7 +1919,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1779,7 +1921,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  		if (uint32_t(desc.clamp.desc.WMT) == CLAMPBits::CLAMP)
  		{
  			info.info.region.y = 0.0f;
@@ -309,7 +318,7 @@ index ea00016..d9ee936 100644
  		}
  		else if (uint32_t(desc.clamp.desc.WMT) == CLAMPBits::REGION_CLAMP)
  		{
-@@ -1789,9 +1929,63 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1789,9 +1931,63 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  
  		info.info.bias.x = -float(desc.rect.x) * info.info.sizes.z;
  		info.info.bias.y = -float(desc.rect.y) * info.info.sizes.w;
@@ -373,7 +382,7 @@ index ea00016..d9ee936 100644
  		if (info.info.arrayed)
  			render_pass.tex_infos_has_super_samples = true;
  
-@@ -1827,6 +2021,14 @@ void GSInterface::drawing_kick_update_state(FBFeedbackMode feedback_mode, const
+@@ -1827,6 +2023,14 @@ void GSInterface::drawing_kick_update_state(FBFeedbackMode feedback_mode, const
  		uint32_t tex_index = drawing_kick_update_texture(feedback_mode, uv_bb, bb);
  		p.tex = tex_index << TEX_TEXTURE_INDEX_OFFSET;
  		p.tex |= ctx.tex1.desc.MMAG == TEX1Bits::LINEAR ? TEX_SAMPLER_MAG_LINEAR_BIT : 0;
@@ -388,7 +397,7 @@ index ea00016..d9ee936 100644
  		p.tex |= ctx.clamp.desc.has_horizontal_clamp() ? TEX_SAMPLER_CLAMP_S_BIT : 0;
  		p.tex |= ctx.clamp.desc.has_vertical_clamp() ? TEX_SAMPLER_CLAMP_T_BIT : 0;
  
-@@ -2482,6 +2684,7 @@ GSInterface::deduce_color_feedback_mode(const VertexPosition *pos, const VertexA
+@@ -2482,6 +2686,7 @@ GSInterface::deduce_color_feedback_mode(const VertexPosition *pos, const VertexA
  template <bool list_primitive, bool fan_primitive, bool quad, unsigned num_vertices>
  void GSInterface::drawing_kick_append()
  {
@@ -396,7 +405,7 @@ index ea00016..d9ee936 100644
  	auto &prim = registers.prim;
  	auto &ctx = registers.ctx[prim.desc.CTXT];
  
-@@ -2520,6 +2723,67 @@ void GSInterface::drawing_kick_append()
+@@ -2520,6 +2725,67 @@ void GSInterface::drawing_kick_append()
  		}
  	}
  
@@ -464,7 +473,7 @@ index ea00016..d9ee936 100644
  	ivec2 lo_pos = muglm::min(pos[0].pos, pos[1].pos);
  	ivec2 hi_pos = muglm::max(pos[0].pos, pos[1].pos);
  
-@@ -2553,6 +2817,7 @@ void GSInterface::drawing_kick_append()
+@@ -2553,6 +2819,7 @@ void GSInterface::drawing_kick_append()
  		hi_pos += ivec2(1);
  	}
  
@@ -472,7 +481,7 @@ index ea00016..d9ee936 100644
  	if (get_and_clear_dirty_flag(STATE_DIRTY_SCISSOR_BIT))
  	{
  		ivec2 sci_lo = ivec2(ctx.scissor.desc.SCAX0, ctx.scissor.desc.SCAY0);
-@@ -2568,6 +2833,14 @@ void GSInterface::drawing_kick_append()
+@@ -2568,6 +2835,14 @@ void GSInterface::drawing_kick_append()
  
  	lo_pos = muglm::max(lo_pos, render_pass.scissor_lo);
  	hi_pos = muglm::min(hi_pos, render_pass.scissor_hi);
@@ -487,7 +496,7 @@ index ea00016..d9ee936 100644
  	ivec4 bb = ivec4(lo_pos, hi_pos);
  
  	// Check for degenerate BB. Can happen if primitive is clipped away completely by scissor.
-@@ -2826,14 +3099,31 @@ void GSInterface::drawing_kick_append()
+@@ -2826,14 +3101,31 @@ void GSInterface::drawing_kick_append()
  		}
  	}
  
@@ -523,7 +532,7 @@ index ea00016..d9ee936 100644
  	render_pass.primitive_count++;
  	// Commit this here as well. Need to do it after flushing state, since that may reset any tracking state.
  	render_pass.last_triangle_is_parallelogram_candidate = is_parallelogram_candidate;
-@@ -3015,6 +3305,32 @@ void GSInterface::flush_pending_transfer(bool keep_alive)
+@@ -3015,6 +3307,32 @@ void GSInterface::flush_pending_transfer(bool keep_alive)
  		transfer_state.copy.host_data_size_offset = transfer_state.last_flushed_qwords * sizeof(uint64_t);
  		transfer_state.copy.host_data_size_required = transfer_state.required_qwords * sizeof(uint64_t);
  
@@ -556,7 +565,7 @@ index ea00016..d9ee936 100644
  		// This is an arbitrarily chosen value to deal with known problematic games.
  		constexpr uint32_t CopyCacheHazardLimit = 400;
  
-@@ -3183,6 +3499,9 @@ void GSInterface::init_transfer()
+@@ -3183,6 +3501,9 @@ void GSInterface::init_transfer()
  	transfer_state.copy.trxreg = registers.trxreg;
  	transfer_state.copy.trxpos = registers.trxpos;
  	transfer_state.copy.bitbltbuf = registers.bitbltbuf;
@@ -566,7 +575,7 @@ index ea00016..d9ee936 100644
  
  	auto XDIR = transfer_state.copy.trxdir.desc.XDIR;
  
-@@ -3206,6 +3525,8 @@ void GSInterface::init_transfer()
+@@ -3206,6 +3527,8 @@ void GSInterface::init_transfer()
  
  		transfer_state.copy.needs_shadow_vram = tracker.mark_transfer_copy(dst_rect, src_rect);
  		tracker.invalidate_texture_cache(render_pass.clut_instance);
@@ -575,7 +584,7 @@ index ea00016..d9ee936 100644
  		renderer.copy_vram(transfer_state.copy, dst_rect);
  		invalidate_promoted_backbuffer(transfer_state.copy.bitbltbuf.desc.DBP / PGS_BLOCKS_PER_PAGE);
  	}
-@@ -4007,10 +4328,7 @@ void GSInterface::packed_a_d_forward(const void *words)
+@@ -4007,10 +4330,7 @@ void GSInterface::packed_a_d_forward(const void *words)
  void GSInterface::packed_RGBAQ(const void *words)
  {
  	auto &rgba = *static_cast<const PackedRGBAQBits *>(words);
@@ -587,7 +596,7 @@ index ea00016..d9ee936 100644
  	registers.rgbaq.desc.Q = registers.internal_q;
  
  	TRACE("RGBAQ", registers.rgbaq);
-@@ -4040,11 +4358,7 @@ void GSInterface::packed_XYZF(const void *words)
+@@ -4040,11 +4360,7 @@ void GSInterface::packed_XYZF(const void *words)
  	auto &xyzf = *static_cast<const PackedXYZFBits *>(words);
  	bool adc = ADC || xyzf.ADC;
  
@@ -600,7 +609,7 @@ index ea00016..d9ee936 100644
  	vertex_kick_xyzf(bits);
  
  	TRACE("ADC", adc);
-@@ -4057,10 +4371,7 @@ void GSInterface::packed_XYZ(const void *words)
+@@ -4057,10 +4373,7 @@ void GSInterface::packed_XYZ(const void *words)
  	auto &xyz = *static_cast<const PackedXYZBits *>(words);
  	bool adc = ADC || xyz.ADC;
  
@@ -612,7 +621,7 @@ index ea00016..d9ee936 100644
  	vertex_kick_xyz(bits);
  
  	TRACE("ADC", adc);
-@@ -4075,21 +4386,14 @@ void GSInterface::packed_XYZ(const void *words)
+@@ -4075,21 +4388,14 @@ void GSInterface::packed_XYZ(const void *words)
  	if (FOG)
  	{
  		auto &xyzf = *static_cast<const PackedXYZFBits *>(words);
@@ -636,7 +645,7 @@ index ea00016..d9ee936 100644
  		vertex_kick_xyz(bits);
  		adc = ADC || xyz.ADC;
  	}
-@@ -4098,12 +4402,175 @@ void GSInterface::packed_XYZ(const void *words)
+@@ -4098,12 +4404,175 @@ void GSInterface::packed_XYZ(const void *words)
  	drawing_kick<PRIM>(adc);
  }
  
@@ -812,7 +821,7 @@ index ea00016..d9ee936 100644
  	for (uint32_t i = 0; i < num_vertices; i++, words += 48)
  	{
  		packed_ST(words + 0);
-@@ -4635,6 +5102,33 @@ void GSInterface::register_backbuffer_promotion_fbp(uint32_t fbp)
+@@ -4635,6 +5104,33 @@ void GSInterface::register_backbuffer_promotion_fbp(uint32_t fbp)
  
  ScanoutResult GSInterface::vsync(const VSyncInfo &info_)
  {
@@ -904,7 +913,7 @@ index 9f05da8..0d12131 100644
  	void reset_context_state_registers();
  
 diff --git a/gs/gs_renderer.cpp b/gs/gs_renderer.cpp
-index dbe032d..4029ab8 100644
+index dbe032d..821076e 100644
 --- a/gs/gs_renderer.cpp
 +++ b/gs/gs_renderer.cpp
 @@ -3,6 +3,14 @@
@@ -1360,18 +1369,18 @@ index dbe032d..4029ab8 100644
 -			for (auto &task: moved_tasks)
 +#ifdef _WIN32
 +			struct Gentle
++			{
++				Gentle() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); }
++				~Gentle() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL); }
++			} gentle;
++#endif
++			for (size_t at; compilation_tasks_active && (at = shared->next++) < shared->tasks.size();)
  			{
 -				// If we destroy the device before threads are done spinning.
 -				if (!compilation_tasks_active)
 -					break;
 -				Vulkan::CommandBuffer::build_compute_pipeline(
 -						device, task, Vulkan::CommandBuffer::CompileMode::AsyncThread);
-+				Gentle() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); }
-+				~Gentle() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL); }
-+			} gentle;
-+#endif
-+			for (size_t at; compilation_tasks_active && (at = shared->next++) < shared->tasks.size();)
-+			{
 +				auto &task = shared->tasks[at];
 +				if (task.drawn)
 +					Vulkan::CommandBuffer::build_graphics_pipeline(device, task.compile, Vulkan::CommandBuffer::CompileMode::AsyncThread);
@@ -1469,7 +1478,46 @@ index dbe032d..4029ab8 100644
  	// Make sure that we flush as soon as there is a reasonable amount of work in flight.
  	// We also want to keep memory usage under control. We have to garbage collect memory.
  
-@@ -1118,6 +1057,15 @@ void GSRenderer::flush_submit(uint64_t value)
+@@ -981,6 +920,16 @@ void GSRenderer::commit_attribute_scratch(VkDeviceSize size, AttributeScratch &s
+ 	scratch.offset += size;
+ }
+ 
++}
++namespace Vulkan { bool sr_guards(); void sr_guard(VkDeviceAddress va, VkDeviceSize size, const char *what); } // Granite, buffer.cpp
++namespace ParallelGS
++{
++bool GSRenderer::sr_old_analysis()
++{
++	static const bool old = std::getenv("SR_OLDANALYSIS") != nullptr;
++	return old;
++}
++
+ VkDeviceSize GSRenderer::allocate_device_scratch(VkDeviceSize size, Scratch &scratch, const void *data)
+ {
+ 	// Trivial linear allocator. Reduces pressure on Granite allocator.
+@@ -1091,6 +1040,21 @@ void GSRenderer::flush_qword_clears()
+ 	ensure_clear_cmd();
+ 
+ 	uint32_t count = qword_clears.size();
++	if (Vulkan::sr_guards())
++	{
++		static uint32_t sizes[64] = {}, all = 0;
++		for (auto va : qword_clears)
++			Vulkan::sr_guard(va, 16, "clear");
++		sizes[std::min<uint32_t>((count + 63) / 64, 63)]++;
++		if (++all % 3000 == 0)
++		{
++			fprintf(stderr, "[guard] groups of 64 per clearing:");
++			for (uint32_t i = 0; i < 64; i++)
++				if (sizes[i])
++					fprintf(stderr, " %u:%u", i, sizes[i]);
++			fprintf(stderr, "\n");
++		}
++	}
+ 	auto offset = allocate_device_scratch(count * sizeof(qword_clears.front()), buffers.rebar_scratch, qword_clears.data());
+ 	clear_cmd->set_program(shaders.qword_clear);
+ 	clear_cmd->set_storage_buffer(0, 0, *buffers.rebar_scratch.buffer, offset, count * sizeof(qword_clears.front()));
+@@ -1118,6 +1082,15 @@ void GSRenderer::flush_submit(uint64_t value)
  	if (!device)
  		return;
  
@@ -1485,7 +1533,16 @@ index dbe032d..4029ab8 100644
  	Vulkan::QueryPoolHandle start_ts, end_ts;
  	if (enable_timestamps)
  		start_ts = device->write_calibrated_timestamp();
-@@ -1704,6 +1652,8 @@ void GSRenderer::bind_frame_resources(const RenderPass &rp)
+@@ -1479,6 +1452,8 @@ void GSRenderer::commit_cached_texture(uint32_t tex_info_index, bool sampler_fee
+ 	{
+ 		texture_analysis.resize(std::max<size_t>(texture_analysis.size(), tex_info_index + 1));
+ 		allocate_upload_indirection(texture_analysis[tex_info_index], texture_uploads.back());
++		sr_made.resize(std::max<size_t>(sr_made.size(), tex_info_index + 1));
++		sr_made[tex_info_index] = sr_uploads_flushed;
+ 	}
+ 
+ 	// Delay any flushing since we may want to modify the texture upload based on the page tracker later.
+@@ -1704,6 +1679,8 @@ void GSRenderer::bind_frame_resources(const RenderPass &rp)
  	cmd.set_storage_buffer(0, BINDING_CLUT, *buffers.clut);
  	cmd.set_sampler(0, BINDING_SAMPLER_NEAREST, Vulkan::StockSampler::NearestWrap);
  	cmd.set_sampler(0, BINDING_SAMPLER_LINEAR, Vulkan::StockSampler::LinearWrap);
@@ -1494,7 +1551,7 @@ index dbe032d..4029ab8 100644
  
  	cmd.set_storage_buffer(0, BINDING_VRAM, *buffers.gpu);
  
-@@ -2554,13 +2504,8 @@ void GSRenderer::dispatch_shading(Vulkan::CommandBuffer &cmd, const RenderPass &
+@@ -2554,13 +2531,8 @@ void GSRenderer::dispatch_shading(Vulkan::CommandBuffer &cmd, const RenderPass &
  
  	cmd.enable_subgroup_size_control(true);
  
@@ -1509,7 +1566,7 @@ index dbe032d..4029ab8 100644
  
  	uint32_t color_psm = inst.fb.frame.desc.PSM;
  	uint32_t depth_psm = inst.fb.z.desc.PSM | ZBUFBits::PSM_MSB;
-@@ -2977,6 +2922,16 @@ void GSRenderer::flush_rendering(const RenderPass &rp, uint32_t instance,
+@@ -2977,6 +2949,16 @@ void GSRenderer::flush_rendering(const RenderPass &rp, uint32_t instance,
  	if (enable_timestamps)
  		start_ts = device->write_calibrated_timestamp();
  
@@ -1526,7 +1583,42 @@ index dbe032d..4029ab8 100644
  	auto &cmd = *direct_cmd;
  	bind_frame_resources_instanced(rp, instance, num_primitives);
  	allocate_scratch_buffers_instanced(cmd, rp, instance, num_primitives);
-@@ -3370,6 +3325,8 @@ Vulkan::ImageHandle GSRenderer::pull_image_handle_from_slab(
+@@ -3192,6 +3174,9 @@ void GSRenderer::flush_rendering(const RenderPass &rp)
+ 	if (rp.num_primitives == 0)
+ 		return;
+ 	assert(rp.num_primitives <= MaxPrimitivesPerFlush);
++	// Speed Racer port: what a group without shapes left behind belongs to other textures, and points to memory given back since.
++	if (texture_analysis.size() > rp.num_textures && !sr_old_analysis())
++		texture_analysis.resize(rp.num_textures);
+ 
+ #ifdef PARALLEL_GS_DEBUG
+ 	sanitize_state_indices(buffers.prim, rp);
+@@ -3239,6 +3224,24 @@ void GSRenderer::flush_rendering(const RenderPass &rp)
+ 	{
+ 		if (device->consumes_debug_markers())
+ 			begin_region(*binning_cmd, "Texture analysis %u", rp.label_key);
++		// Tests: how many of them write where the memory may have been given back since they were made.
++		static const bool told = std::getenv("SR_STALE") != nullptr;
++		if (told)
++		{
++			const VkDeviceAddress from = buffers.device_scratch.buffer ? buffers.device_scratch.buffer->get_device_address() : 0;
++			bool any = false, away = false;
++			for (size_t i = 0; i < texture_analysis.size(); i++)
++				if ((texture_analysis[i].flags & TextureAnalysis::ENABLED_BIT) && i < sr_made.size() && sr_made[i] != sr_uploads_flushed)
++				{
++					any = true;
++					away |= texture_analysis[i].indirect_workgroups_va < from || texture_analysis[i].indirect_workgroups_va >= from + buffers.device_scratch.size;
++				}
++			sr_stale += any;
++			sr_given_back += away;
++			static uint32_t all = 0;
++			if (++all % 200 == 0 || (all < 200 && all % 20 == 0))
++				fprintf(stderr, "[stale] %u groups measured; %u without shapes left something behind, %u used an old address, %u of them in memory given back\n", all, sr_left_behind, sr_stale, sr_given_back);
++		}
+ 		dispatch_texture_analysis(*binning_cmd, rp);
+ 		if (device->consumes_debug_markers())
+ 			binning_cmd->end_region();
+@@ -3370,6 +3373,8 @@ Vulkan::ImageHandle GSRenderer::pull_image_handle_from_slab(
  
  	auto res = std::move(pool.back());
  	pool.pop_back();
@@ -1535,7 +1627,7 @@ index dbe032d..4029ab8 100644
  	assert(total_image_slab_size >= (sizeof(uint32_t) << (W + H)) * res->get_create_info().layers);
  	total_image_slab_size -= (sizeof(uint32_t) << (W + H)) * res->get_create_info().layers;
  	return res;
-@@ -3424,6 +3381,38 @@ void GSRenderer::flush_slab_cache()
+@@ -3424,6 +3429,38 @@ void GSRenderer::flush_slab_cache()
  			w.clear();
  
  	total_image_slab_size = 0;
@@ -1574,7 +1666,23 @@ index dbe032d..4029ab8 100644
  }
  
  void GSRenderer::mark_clut_read(uint32_t clut_instance)
-@@ -3890,6 +3879,24 @@ void GSRenderer::flush_palette_upload()
+@@ -3485,6 +3522,15 @@ uint32_t GSRenderer::update_palette_cache(const PaletteUploadDescriptor &desc)
+ 
+ void GSRenderer::dispatch_texture_analysis(Vulkan::CommandBuffer &cmd, const RenderPass &rp)
+ {
++	if (Vulkan::sr_guards())
++		for (auto &a : texture_analysis)
++			if (a.flags & TextureAnalysis::ENABLED_BIT)
++			{
++				const VkDeviceSize blocks = VkDeviceSize(a.block_stride_layers & 0xffffu) * ((a.size_minus_1.y + 8) / 8);
++				Vulkan::sr_guard(a.indirect_dispatch_va, 16, "seen: count");
++				Vulkan::sr_guard(a.indirect_bitmask_va, (blocks + 127) / 128 * 16, "seen: bits");
++				Vulkan::sr_guard(a.indirect_workgroups_va, 16 + blocks * 8, "seen: places");
++			}
+ 	cmd.set_program(shaders.sampler_feedback);
+ 	memcpy(cmd.allocate_typed_constant_data<TextureAnalysis>(1, 0, texture_analysis.size()),
+ 	       texture_analysis.data(),
+@@ -3890,6 +3936,24 @@ void GSRenderer::flush_palette_upload()
  	palette_uploads.clear();
  }
  
@@ -1599,7 +1707,7 @@ index dbe032d..4029ab8 100644
  void GSRenderer::flush_cache_upload()
  {
  	tracker.clear_cache_pages();
-@@ -3911,6 +3918,9 @@ void GSRenderer::flush_cache_upload()
+@@ -3911,6 +3975,9 @@ void GSRenderer::flush_cache_upload()
  	if (enable_timestamps)
  		start_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
  	// TODO: We could potentially sort this based on shader key to avoid some context rolls, but eeeeeh.
@@ -1609,7 +1717,24 @@ index dbe032d..4029ab8 100644
  	for (auto &upload : texture_uploads)
  		upload_texture(upload);
  
-@@ -4126,6 +4136,323 @@ void GSRenderer::transfer_overlap_barrier()
+@@ -3927,6 +3994,7 @@ void GSRenderer::flush_cache_upload()
+ 	cmd.barrier(dep);
+ 
+ 	texture_uploads.clear();
++	sr_uploads_flushed++;
+ 	pre_image_barriers.clear();
+ 	post_image_barriers.clear();
+ }
+@@ -4041,6 +4109,8 @@ void GSRenderer::flush_transfer()
+ 		{
+ 			ubo->source_bda = copy.alloc.buffer->get_device_address() + copy.alloc.offset;
+ 			ubo->source_size = desc.host_data_size;
++			if (Vulkan::sr_guards())
++				Vulkan::sr_guard(ubo->source_bda, ubo->source_size, "copy");
+ 		}
+ 		else
+ 		{
+@@ -4126,6 +4196,323 @@ void GSRenderer::transfer_overlap_barrier()
  	stats.num_copy_barriers++;
  }
  
@@ -1933,7 +2058,7 @@ index dbe032d..4029ab8 100644
  void GSRenderer::sample_crtc_circuit(Vulkan::CommandBuffer &cmd, const Vulkan::Image &img, const DISPFBBits &dispfb,
                                       const SamplingRect &rect, uint32_t super_samples,
                                       const Vulkan::Image *promoted)
-@@ -4151,8 +4478,8 @@ void GSRenderer::sample_crtc_circuit(Vulkan::CommandBuffer &cmd, const Vulkan::I
+@@ -4151,8 +4538,8 @@ void GSRenderer::sample_crtc_circuit(Vulkan::CommandBuffer &cmd, const Vulkan::I
  	auto valid_extent = rect.valid_extent;
  	if (super_samples > 1)
  	{
@@ -1944,7 +2069,7 @@ index dbe032d..4029ab8 100644
  	}
  	cmd.set_scissor({{ 0, 0 }, valid_extent });
  
-@@ -4315,6 +4642,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4315,6 +4702,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  	                             priv.smode2.INT &&
  	                             priv.smode1.CMOD != SMODE1Bits::CMOD_PROGRESSIVE;
  
@@ -1956,7 +2081,7 @@ index dbe032d..4029ab8 100644
  	uint32_t super_samples = 1;
  	if (high_resolution_scanout)
  		super_samples = 1 << (sampling_rate_x_log2 + sampling_rate_y_log2);
-@@ -4645,11 +4977,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4645,11 +5037,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  		{
  			if (high_resolution_scanout)
  			{
@@ -1971,7 +2096,7 @@ index dbe032d..4029ab8 100644
  			device->set_name(*circuit1, "Circuit1");
  		}
  
-@@ -4703,11 +5035,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4703,11 +5095,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  		{
  			if (high_resolution_scanout)
  			{
@@ -1986,7 +2111,7 @@ index dbe032d..4029ab8 100644
  			device->set_name(*circuit2, "Circuit2");
  		}
  
-@@ -4765,8 +5097,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4765,8 +5157,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  		// Need to do all the CRTC offset math in single sampled domain to avoid lots of confusing cases later.
  		if (high_resolution_scanout)
  		{
@@ -1997,7 +2122,7 @@ index dbe032d..4029ab8 100644
  		}
  
  		uint32_t magh1 = priv.display1.MAGH + 1;
-@@ -4813,8 +5145,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4813,8 +5205,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  
  		if (high_resolution_scanout)
  		{
@@ -2008,7 +2133,7 @@ index dbe032d..4029ab8 100644
  		}
  
  		bool is_raw_circuit1 =
-@@ -4837,8 +5169,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4837,8 +5229,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  			                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
  			                  info.dst_stage, info.dst_access);
  
@@ -2019,7 +2144,7 @@ index dbe032d..4029ab8 100644
  			result.double_strike = double_strike;
  
  			flush_submit(0);
-@@ -4848,13 +5180,13 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4848,13 +5240,13 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  
  	result.internal_width = mode_width;
  	result.internal_height = mode_height;
@@ -2036,7 +2161,7 @@ index dbe032d..4029ab8 100644
  	}
  
  	auto merged = device->create_image(image_info);
-@@ -4920,13 +5252,14 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4920,13 +5312,14 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  
  			if (high_resolution_scanout)
  			{
@@ -2056,7 +2181,7 @@ index dbe032d..4029ab8 100644
  			}
  
  			cmd.set_viewport(vp);
-@@ -4953,13 +5286,14 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4953,13 +5346,14 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  
  			if (high_resolution_scanout)
  			{
@@ -2077,18 +2202,40 @@ index dbe032d..4029ab8 100644
  
  			cmd.set_viewport(vp);
 diff --git a/gs/gs_renderer.hpp b/gs/gs_renderer.hpp
-index d9acc50..43c3812 100644
+index d9acc50..5814bb2 100644
 --- a/gs/gs_renderer.hpp
 +++ b/gs/gs_renderer.hpp
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,9 @@
  // SPDX-License-Identifier: LGPL-3.0+
  
  #pragma once
++#include <cstdlib>
++#include <cstdio>
 +#include "sr_weather_data.hpp"
  
  #include "gs_registers.hpp"
  #include "muglm/muglm.hpp"
-@@ -316,6 +317,8 @@ public:
+@@ -268,6 +271,19 @@ public:
+ 	// depending on the page tracker state, e.g. to enable shadow copy strategy.
+ 	void promote_cached_texture_upload_cpu(const PageRect &rect);
+ 	void commit_cached_texture(uint32_t tex_info_index, bool sampler_feedback);
++	void forget_texture_analysis() // Speed Racer port: the group they were for has no shapes
++	{
++		if (!texture_analysis.empty())
++			sr_left_behind++;
++		if (sr_told_stale() && !texture_analysis.empty() && sr_left_behind % 20 == 1)
++			fprintf(stderr, "[stale] left behind %u times (%zu now)\n", sr_left_behind, texture_analysis.size());
++		if (!sr_old_analysis())
++			texture_analysis.clear();
++	}
++	static bool sr_told_stale() { static const bool told = std::getenv("SR_STALE") != nullptr; return told; }
++	static bool sr_old_analysis(); // SR_OLDANALYSIS=1: the old way, to compare
++	uint32_t sr_left_behind = 0, sr_stale = 0, sr_given_back = 0, sr_uploads_flushed = 0;
++	std::vector<uint32_t> sr_made; // for each of texture_analysis: how often the uploads had been sent when it was made
+ 
+ 	Vulkan::ImageHandle copy_cached_texture(const Vulkan::Image &img, const VkRect2D &rect);
+ 
+@@ -316,6 +332,8 @@ public:
  	double get_accumulated_timestamps(TimestampType type) const;
  	void set_enable_timestamps(bool enable);
  
@@ -2097,7 +2244,7 @@ index d9acc50..43c3812 100644
  	void invalidate_super_sampling_state(uint32_t sampling_rate_x_log2, uint32_t sampling_rate_y_log2);
  
  	SuperSampling get_max_supported_super_sampling() const;
-@@ -541,6 +544,25 @@ private:
+@@ -541,6 +559,25 @@ private:
  	Vulkan::Program *sample_quad[2] = {};
  	Vulkan::Program *weave_quad = nullptr;
  
@@ -2123,7 +2270,7 @@ index d9acc50..43c3812 100644
  	void drain_compilation_tasks();
  	void drain_compilation_tasks_nonblock();
  	void kick_compilation_tasks();
-@@ -561,6 +583,12 @@ private:
+@@ -561,6 +598,12 @@ private:
  	VkDeviceSize max_allocated_image_memory_per_flush = 0;
  	VkDeviceSize image_slab_high_water_mark = 0;
  	void flush_slab_cache();

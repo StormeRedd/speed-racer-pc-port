@@ -27,6 +27,7 @@
 #include <windows.h>
 
 using namespace ParallelGS;
+namespace Vulkan { extern std::atomic<bool> sr_lost, sr_pretend_lost; }
 namespace Vulkan { struct SrCompiling { std::atomic<uint32_t> thread; char what[120]; }; extern SrCompiling sr_compiling[16]; }
 namespace
 {
@@ -184,6 +185,10 @@ struct Engine
     std::mutex askedLock;
     std::vector<Asked> asked;
     std::atomic<bool> anyAsked{false};
+    std::vector<Asked> kept; // the last of each, for a drawing that has to be started again; drawing thread
+    std::mutex deviceLock;   // whoever uses the device, the drawing or the textures from another thread
+    bool holding = false;    // the finishing thread still has a picture in its hands (frameLock)
+    uint32_t revived = 0;
     void askPaint(std::vector<SrTextureName> names, std::vector<uint8_t> rgba, uint32_t side, bool dull)
     {
         std::lock_guard<std::mutex> lock(askedLock);
@@ -209,6 +214,20 @@ struct Engine
             anyAsked.store(false, std::memory_order_release);
         }
         for (Asked &a : now)
+        {
+            if (a.kind != KindConfigure) // the options remember that one
+            {
+                const auto same = [&](const Asked &k) { return k.kind == a.kind && (a.kind != KindPaint || (!k.names.empty() && !a.names.empty() && k.names[0].texture == a.names[0].texture && k.names[0].palette == a.names[0].palette)); };
+                kept.erase(std::remove_if(kept.begin(), kept.end(), same), kept.end());
+                if (a.kind != KindPaint || !a.rgba.empty())
+                    kept.push_back(a);
+            }
+            apply(a);
+        }
+    }
+
+    void apply(Asked &a)
+    {
             switch (a.kind)
             {
             case KindConfigure:
@@ -274,7 +293,8 @@ struct Engine
         context = std::make_unique<Vulkan::Context>();
         context->set_num_thread_indices(2);
         if (!context->init_instance_and_device(nullptr, 0, nullptr, 0,
-                                               Vulkan::CONTEXT_CREATION_ENABLE_PUSH_DESCRIPTOR_BIT |
+                                               (std::getenv("SR_ROBUST") ? Vulkan::CONTEXT_CREATION_ENABLE_ROBUSTNESS_2_BIT : 0u) |
+                                                   Vulkan::CONTEXT_CREATION_ENABLE_PUSH_DESCRIPTOR_BIT |
                                                    Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_HEAP_BIT |
                                                    Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_BUFFER_BIT))
             return false;
@@ -348,6 +368,69 @@ struct Engine
         }
         std::filesystem::rename(next, file, error);
         prepared = size;
+    }
+
+    // The driver gave the card up (very rare: a fault of the card or of its driver). Without a new start no picture would ever come
+    // again. The game goes on meanwhile and waits a moment; it sends its pictures anew all the time, so nothing is missing afterwards.
+    void revive()
+    {
+        const auto t0 = Clock::now();
+        say("[gpu] the card has stopped: starting the drawing again\n");
+        if (!Vulkan::sr_pretend_lost)
+            device->sr_report_faults();
+        {
+            std::unique_lock<std::mutex> lock(frameLock);
+            frameSignal.wait(lock, [&] { return pending.empty() && !holding; });
+        }
+        const RegisterState registers = gs->get_register_state();
+        std::lock_guard<std::mutex> user(deviceLock);
+        {
+            std::lock_guard<std::mutex> shown(shownLock);
+            std::lock_guard<std::mutex> lock(frameLock);
+            newest = {};
+            for (auto &place : places)
+                place.reset();
+        }
+        SrTextures::Memory memory;
+        if (textures)
+            memory = textures->take();
+        const auto close = [&] { gs.reset(); textures.reset(); device.reset(); context.reset(); };
+        close();
+        for (int n = 0;; ++n)
+        {
+            Vulkan::sr_pretend_lost = false;
+            Vulkan::sr_lost = false;
+            if (open())
+                break;
+            close();
+            if (n == 20)
+            {
+                say("[gpu] the card does not come back\n");
+                std::abort(); // the game writes down what happened
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        }
+        gs->get_register_state() = registers;
+        gs->clobber_register_state();
+        for (const Asked &k : kept)
+        {
+            Asked a = k;
+            apply(a);
+        }
+        if (textures && !memory.vram.empty())
+        {
+            const std::vector<uint8_t> &vram = textures->give(std::move(memory));
+            const size_t all = std::min(vram.size(), size_t(4) << 20); // the console's
+            if (void *place = gs->map_vram_write(0, all))
+            {
+                std::memcpy(place, vram.data(), all);
+                gs->end_vram_write(0, all);
+            }
+        }
+        ++revived;
+        char text[96];
+        std::snprintf(text, sizeof(text), "[gpu] drawing again after %.0f ms (time %u)\n", std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), revived);
+        say(text);
     }
 
     void present(const uint64_t *priv, uint32_t field)
@@ -510,7 +593,15 @@ struct Engine
                 {
                     uint64_t priv[15];
                     std::memcpy(priv, data, sizeof(priv));
+                    static const uint64_t test = std::getenv("SR_TESTLOST") ? uint64_t(std::atoi(std::getenv("SR_TESTLOST"))) : 0; // tests: every so many pictures the card stops
+                    if (test && frames % test == test - 1)
+                    {
+                        device->get_device_table().vkDeviceWaitIdle(device->get_device()); // a card that has stopped does nothing any more either
+                        Vulkan::sr_pretend_lost = true;
+                    }
                     present(priv, record.arg);
+                    if (Vulkan::sr_lost.load(std::memory_order_acquire))
+                        revive();
                     answer();
                     break;
                 }
@@ -562,6 +653,7 @@ struct Engine
                     return;
                 p = std::move(pending.front());
                 pending.erase(pending.begin());
+                holding = true;
             }
             if (p.fence)
                 p.fence->wait();
@@ -569,18 +661,28 @@ struct Engine
             {
                 std::lock_guard<std::mutex> shown(shownLock);
                 std::lock_guard<std::mutex> lock(frameLock);
-                if (p.buffer)
+                if (p.buffer && !Vulkan::sr_lost.load(std::memory_order_acquire))
                 {
                     old = std::move(newest);
                     newest = std::move(p);
                     ++newestId;
                 }
+            }
+            old = {};
+            p = {};
+            {
+                std::lock_guard<std::mutex> lock(frameLock);
+                holding = false;
                 --vsyncsQueued;
             }
             frameSignal.notify_all();
             // Every half minute, if there is something new: the game may be closed in any way.
             if (++finished % 1800 == 900)
-                writePrepared();
+            {
+                std::lock_guard<std::mutex> user(deviceLock);
+                if (device)
+                    writePrepared();
+            }
         }
     }
 };
@@ -660,7 +762,14 @@ void srgpu_configure(uint32_t samples, uint32_t highResolution, uint32_t sampled
         g->ask(KindConfigure, samples, highResolution, sampledTextures);
 }
 
-void srgpu_will_read(uint64_t offset, uint32_t bytes) { if (g && g->textures) g->textures->expect(offset, bytes); }
+void srgpu_will_read(uint64_t offset, uint32_t bytes)
+{
+    if (!g)
+        return;
+    std::lock_guard<std::mutex> user(g->deviceLock);
+    if (g->textures)
+        g->textures->expect(offset, bytes);
+}
 void srgpu_use_textures(uint32_t use) { if (g) g->ask(KindTextures, use); }
 
 void srgpu_reflect(uint32_t percent) { if (g) g->ask(KindReflect, percent); }
@@ -688,7 +797,14 @@ void srgpu_panel(float squeeze, float shape)
         g->ask(KindPanel, bits[0], bits[1]);
 }
 
-float srgpu_weather_cover(void) { return g && g->gs ? g->gs->weather_cover() : 0.0f; }
+float srgpu_weather_cover(void)
+{
+    static std::atomic<float> last{0.0f};
+    if (g)
+        if (std::unique_lock<std::mutex> user(g->deviceLock, std::try_to_lock); user && g->gs)
+            last = g->gs->weather_cover();
+    return last;
+}
 void srgpu_weather(const void *data, uint32_t bytes) { if (g) g->push(KindWeather, 0, 0, 0, data, bytes); }
 
 void srgpu_reset(void) { if (g) g->push(KindReset, 0, 0, 0, nullptr, 0); }
@@ -760,7 +876,10 @@ void srgpu_unlock_frame(void) { if (g) g->shownLock.unlock(); }
 
 int srgpu_share(const uint8_t uuid[16])
 {
-    if (!g || !g->device)
+    if (!g)
+        return 0;
+    std::lock_guard<std::mutex> user(g->deviceLock);
+    if (!g->device)
         return 0;
     const auto &ext = g->device->get_device_features();
     const bool same = uuid && ext.supports_external && std::memcmp(uuid, ext.vk11_props.deviceUUID, 16) == 0;

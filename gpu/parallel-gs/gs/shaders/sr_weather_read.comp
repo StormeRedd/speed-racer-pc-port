@@ -1,0 +1,41 @@
+#version 450
+// SPDX-License-Identifier: LGPL-3.0+
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_samplerless_texture_functions : require
+#include "sr_weather.h"
+#include "data_structures.h"
+#include "swizzle_utils.h"
+const uint V = 1048576u; // words of the memory; the samples come after it
+
+// 1: the picture and how far everything is, at twice the size the game draws.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, std430) readonly buffer VRAM { uint data[]; } vram;
+layout(set = 0, binding = 2, rgba8) writeonly uniform image2D uScene;
+layout(set = 0, binding = 3, r32f) writeonly uniform image2D uDepth;
+
+void main()
+{
+	ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(at, ivec2(size.xy))))
+		return;
+	uvec2 dot_at = uvec2(at) >> 1u, part = uvec2(at) & 1u;
+	uint c = swizzle_PS2(dot_at.x, dot_at.y, place.x * PGS_BLOCKS_PER_PAGE, place.y, place.z, 4 * V - 1u);
+	uint z = swizzle_PS2(dot_at.x, dot_at.y, place.w * PGS_BLOCKS_PER_PAGE, place.y, place2.x, 4 * V - 1u);
+	uint samples = place2.y, each = samples / 4u;
+	uint zmask = place2.x == PSMZ24 ? 0xffffffu : ~0u;
+	uint first = 2u + each * (samples == 8u ? part.x + part.y * 2u : part.y + part.x * 2u);
+	vec3 colour = vec3(0.0);
+	if (samples >= 4u && (vram.data[c + V] & 0xffffffu) == 0xffffffu)
+	{
+		for (uint i = 0u; i < each; i++)
+			colour += unpackUnorm4x8(vram.data[c + (first + i) * V]).rgb;
+		colour /= float(each);
+	}
+	else
+		colour = unpackUnorm4x8(vram.data[c]).rgb;
+	uint depth = vram.data[z] & zmask;
+	if (samples >= 4u && (vram.data[z + V] & zmask) == zmask)
+		depth = vram.data[z + first * V] & zmask;
+	imageStore(uScene, at, vec4(colour, 1.0));
+	imageStore(uDepth, at, vec4(DEPTH_SCALE / (float(depth) + DEPTH_BIAS)));
+}

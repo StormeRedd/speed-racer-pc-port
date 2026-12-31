@@ -66,6 +66,7 @@ namespace
         Pose past[Kept];
         int newest = -1, count = 0;
         float seed = 0.0f;
+        uint32_t node = 0u; bool away = false; // where it hangs in the scene; hidden, as the camera is inside it
 
         const Pose &back(int i) const { return past[(newest - i + Kept * 2) % Kept]; }
         Pose at(float ago) const // ago < 0: what comes
@@ -162,6 +163,7 @@ namespace srflames
         if (dt < 0.0f || dt > 0.5f)
             f.count = 0, f.boost = f.kick = f.pop = 0.0f;
         f.last = f.seen = time;
+        f.node = node;
         g_now = time;
         f.own = own;
 
@@ -276,6 +278,37 @@ namespace srflames
         return true;
     }
 
+    // Right behind mine at the start, or after a blow, the camera came to stand inside the car of somebody else: the whole screen was
+    // the inside of its paint. Such a car is not drawn until the camera is out of it again.
+    void inside(uint8_t *rdram, const float (&eye)[3], bool one)
+    {
+        g_ram = rdram;
+        static const bool old = std::getenv("SR_OLDINSIDE") != nullptr, tell = std::getenv("SR_TELLINSIDE") != nullptr; // tests
+        for (Fire &f : g_fires)
+        {
+            if (!f.car || f.own || f.node < 0x100000u || f.node >= 0x4000000u) continue;
+            bool in = false;
+            if (one && !old && f.count >= 2 && g_now - f.seen < 0.1f)
+            {
+                const Pose p = f.at(-std::max(f.back(0).time - f.back(1).time, 1e-3f));
+                const V rel = V{eye[0], eye[1], eye[2]} - p.middle(); const float more = f.away ? 0.35f : 0.0f;
+                in = std::fabs(dot(rel, unit(p.x))) < 1.75f + more && std::fabs(dot(rel, unit(p.z))) < 3.1f + more && std::fabs(dot(rel, unit(p.y)) - 0.60f) < 1.80f + more; // (what is nearer than the glass of the camera is seen from inside too)
+            }
+            static double said = 0.0; static int lines = 0;
+            if (const V near8 = f.count ? V{eye[0], eye[1], eye[2]} - f.back(0).at : V{99.0f, 0.0f, 0.0f}; tell && length(near8) < 9.0f && lines < 40 && std::abs(g_now - said) > 0.25) { said = g_now; ++lines; const Pose p = f.at(0.0f); const V rel = V{eye[0], eye[1], eye[2]} - p.middle(); std::fprintf(stderr, "[inside] car %x node %x flags %x one %d count %d now %.3f seen %.2f ago, eye beside %.2f, above %.2f, along %.2f\n", f.car, f.node, word(f.node + 0xC4u), int(one), f.count, g_now, g_now - f.seen, dot(rel, unit(p.x)), dot(rel, unit(p.y)), dot(rel, unit(p.z))); }
+            const uint32_t root = word(f.car + 0xACu); // the whole car: what the game itself looks its pieces up in when one breaks
+            if (in) hide(root);
+            else if (f.away && root >= 0x100000u && root < 0x4000000u) g_ram[(root + 0xC4u) & 0x3FFFFFFu] &= 0xFEu;
+            if (tell && in && !f.away)
+            {
+                std::fprintf(stderr, "[inside] root %x kind %x flags %x, node %x kind %x; names %s %s %s\n", root, word(root), word(root + 0xC4u), f.node, word(f.node), reinterpret_cast<const char *>(g_ram + 0x5BFD32u), reinterpret_cast<const char *>(g_ram + 0x5BFD3Cu), reinterpret_cast<const char *>(g_ram + 0x5BFD46u));
+                for (uint32_t k = 0; k < 0x120u; k += 32u) { std::fprintf(stderr, "[inside]  +%03x", k); for (uint32_t j = 0; j < 32u; j += 4u) std::fprintf(stderr, " %08x", word(root + k + j)); std::fprintf(stderr, "\n"); }
+            }
+            if (tell && in != f.away) std::fprintf(stderr, in ? "[inside] the camera is in a car: hidden\n" : "[inside] out of it: shown\n");
+            f.away = in;
+        }
+    }
+
     bool fill(ParallelGS::WeatherData &d, const uint32_t *cars)
     {
         uint32_t fires = 0u;
@@ -292,7 +325,9 @@ namespace srflames
                 if (near < best) best = near, look = &l;
             }
             if (look) for (uint32_t i = 0; i < d.place2[3] && i < 8u; ++i) if (cars[i] == f.car) { d.fires[3] |= 1u << i; for (int k = 0; k < 3; ++k) d.dome[i][k] = look->glass[k], d.domeSize[i][k] = look->size[k]; d.dome[i][3] = look->glass[3];
-                if (plain || f.count < 2 || g_now - f.seen > 0.05f) continue;
+                static const float reach[25][2] = {{1.44f, 1.40f}, {1.53f, 1.61f}, {1.44f, 1.73f}, {1.30f, 1.54f}, {1.31f, 1.40f}, {1.39f, 1.41f}, {1.39f, 1.40f}, {1.55f, 1.45f}, {1.60f, 1.44f}, {1.53f, 1.68f}, {1.42f, 1.75f}, {1.27f, 1.40f}, {1.28f, 1.51f}, {1.91f, 2.09f}, {1.48f, 1.73f}, {1.35f, 1.97f}, {1.32f, 1.40f}, {1.41f, 1.41f}, {1.39f, 1.60f}, {1.44f, 1.84f}, {1.75f, 1.76f}, {1.37f, 1.54f}, {1.53f, 1.61f}, {1.50f, 1.71f}, {1.62f, 1.89f}}; // half of its width and its height above the middle of the wheels: more than the old cars have
+                if (look->car >= 0 && look->car < 25) d.domeSize[i][3] = std::floor(reach[look->car][0] * 100.0f + 0.5f) + reach[look->car][1] * 0.1f;
+                if (plain || f.count < 2 || g_now - f.seen > 0.05f || f.away) continue;
                 float own[3] = {kLed[look->car][0], kLed[look->car][1], kLed[look->car][2]}; srgarage::lights(look->car, own);
                 for (int k = 0; k < 3; ++k) d.led[i][k] = own[k] * std::sqrt(own[k]); // deeper than the lamp itself
                 d.led[i][3] = (1.0f + 0.30f * f.boost) * f.onGround;

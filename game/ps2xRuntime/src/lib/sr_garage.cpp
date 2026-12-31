@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -444,7 +445,7 @@ namespace
     struct Job { int kind = 0, car = 0; uint32_t paint = 0; int side = 0; uint64_t at = 0; bool half = false; };
     struct Done { Job job; std::shared_ptr<Car> car; std::vector<uint8_t> rgba, over; };
     std::mutex g_lock; std::condition_variable g_call; std::deque<Job> g_jobs; std::deque<Done> g_done; bool g_runs = false; std::atomic<uint64_t> g_picture{1};
-    std::array<uint32_t, kCars> g_worn{}; uint32_t g_wornNear = 0;
+    std::array<uint32_t, kCars> g_worn{}; uint32_t g_wornNear = 0, g_wornTold = 0;
 
     void loop()
     {
@@ -476,7 +477,10 @@ namespace
                     std::vector<uint8_t> second_; int wide2 = 0; if (!done.over.empty()) { second_ = std::move(done.over); wide2 = across(second_, job.side); } else if (version) { second_ = car->second.rgba; wide2 = car->second.w; }
                     if (job.half) { halved(done.rgba); if (halved(second_)) wide2 /= 2; } // the ones of the others are seen from farther away
                     static_assert(sizeof(Name) == 3 * sizeof(uint64_t)); const Paint p = unpack(job.paint);
-                    srgpu::paint(reinterpret_cast<const uint64_t *>(car->names.data()), uint32_t(car->names.size()), job.paint && (version || !plain(p)) ? done.rgba.data() : nullptr, uint32_t(across(done.rgba, job.side)), p.finish == 2);
+                    // As it came, it wears its clean sheet, the one of the menus: in the one of the game there are pipes, springs and lines drawn over the bodywork, which from behind look like stains.
+                    static const bool asGame = std::getenv("SR_OLDSHEET") != nullptr; // to compare
+                    if (!version && plain(p) && !asGame && srcfg::get().modern) { const Flat &f = car->large; const size_t dots = size_t(f.side) * f.side; done.rgba.resize(dots * 4u); for (size_t i = 0; i < dots; ++i) { std::memcpy(&done.rgba[i * 4], &f.base[i * 3], 3); done.rgba[i * 4 + 3] = 128; } }
+                    srgpu::paint(reinterpret_cast<const uint64_t *>(car->names.data()), uint32_t(car->names.size()), !done.rgba.empty() && (version || !plain(p) || (!asGame && srcfg::get().modern)) ? done.rgba.data() : nullptr, uint32_t(across(done.rgba, job.side)), p.finish == 2);
                     if (!car->names2.empty()) srgpu::paint(reinterpret_cast<const uint64_t *>(car->names2.data()), uint32_t(car->names2.size()), !second_.empty() ? second_.data() : nullptr, uint32_t(wide2), p.finish == 2);
                     static std::map<int, int> given; static std::map<int, std::vector<std::vector<Name>>> own; const auto had = given.find(job.car);
                     if (!version && had != given.end()) { for (const auto &q : own[job.car]) srgpu::paint(reinterpret_cast<const uint64_t *>(q.data()), uint32_t(q.size()), nullptr, 0u, false); given.erase(had); own.erase(job.car); } // it is the first one again: what only the other has goes
@@ -579,6 +583,7 @@ void main()
     }
     void take() // what the thread has finished: one heavy thing for each picture
     {
+        static std::deque<std::function<void()>> rest_; if (!rest_.empty()) { const auto next = std::move(rest_.front()); rest_.pop_front(); next(); return; } // the pictures of one car, one at a time: all at once held the menu up
         Done d; { std::lock_guard<std::mutex> hold(g_lock); if (g_done.empty()) return; d = std::move(g_done.front()); g_done.pop_front(); }
         if (d.job.kind == TheCar)
         {
@@ -593,13 +598,17 @@ void main()
             }
             if (!c.soft.empty()) { b.soft = rlLoadVertexBuffer(c.soft.data(), int(c.soft.size()), false); for (int i = 0; i < 6; ++i) { rlSetVertexAttribute(unsigned(3 + i), 4, 0x1401, true, 24, i * 4); rlEnableVertexAttribute(unsigned(3 + i)); } }
             b.corners = rlLoadVertexBufferElement(c.corners.data(), int(c.corners.size() * 4u), false); rlDisableVertexArray();
-            for (const auto &p : c.more) b.more.push_back(made(p.rgba, p.w, p.h, true));
-            b.state = 2;
+            const int form = formOf(d.job.car, d.job.paint); const std::shared_ptr<Car> whole_ = std::move(d.car);
+            for (size_t i = 0; i < whole_->more.size(); ++i) rest_.push_back([whole_, form, i] { const auto &p = whole_->more[i]; g_bodies[form].more.push_back(made(p.rgba, p.w, p.h, true)); });
+            rest_.push_back([form] { g_bodies[form].state = 2; });
         }
         else if (const auto it = g_skins.find(key(d.job.car, d.job.paint, d.job.side)); it != g_skins.end())
         {
             if (d.rgba.empty()) { it->second.state = 0; return; }
-            gone(it->second.picture); gone(it->second.over); const int w1 = across(d.rgba, d.job.side), w2 = across(d.over, d.job.side); it->second.picture = made(d.rgba, w1, w1, true); if (!d.over.empty()) it->second.over = made(d.over, w2, w2, true); it->second.state = 2;
+            gone(it->second.picture); gone(it->second.over); const int w1 = across(d.rgba, d.job.side), w2 = across(d.over, d.job.side); it->second.picture = made(d.rgba, w1, w1, true);
+            if (d.over.empty()) { it->second.state = 2; return; }
+            const auto of_ = it->first; const auto over_ = std::make_shared<std::vector<uint8_t>>(std::move(d.over)); (void)w2;
+            rest_.push_back([of_, over_, w2] { if (const auto i = g_skins.find(of_); i != g_skins.end() && i->second.state == 1) { gone(i->second.over); i->second.over = made(*over_, w2, w2, true); i->second.state = 2; } });
         }
     }
     bool shader()
@@ -747,7 +756,7 @@ void work()
 void wear(const std::array<uint32_t, kCars> &paints, uint32_t near_)
 {
     if (!ready() || !srgpu::on()) return;
-    for (int i = 0; i < kCars; ++i) if (const bool close = (near_ >> i) & 1u; paints[size_t(i)] != g_worn[size_t(i)] || ((paints[size_t(i)] & kV2) && close != bool((g_wornNear >> i) & 1u))) { g_worn[size_t(i)] = paints[size_t(i)]; g_wornNear = close ? g_wornNear | 1u << i : g_wornNear & ~(1u << i); ask({TheRace, i, paints[size_t(i)], kSide, g_picture, !close}); }
+    for (int i = 0; i < kCars; ++i) if (const bool close = (near_ >> i) & 1u; !((g_wornTold >> i) & 1u) || paints[size_t(i)] != g_worn[size_t(i)] || ((paints[size_t(i)] & kV2) && close != bool((g_wornNear >> i) & 1u))) { g_wornTold |= 1u << i; g_worn[size_t(i)] = paints[size_t(i)]; g_wornNear = close ? g_wornNear | 1u << i : g_wornNear & ~(1u << i); ask({TheRace, i, paints[size_t(i)], kSide, g_picture, !close}); }
 }
 bool lights(int car, float (&rgb)[3])
 {

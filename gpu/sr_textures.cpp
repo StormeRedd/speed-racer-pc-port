@@ -869,6 +869,31 @@ void SrTextures::fetch(uint32_t block)
     }
 }
 
+SrTextures::Memory SrTextures::take()
+{
+    for (uint32_t block = 0; block < kBlocks; ++block)
+        fetch(block);
+    Memory all;
+    all.vram = std::move(m_vram);
+    for (uint32_t part = 0; part < kParts; ++part)
+        all.ids[part] = std::move(m_ids[part]);
+    all.known = std::move(m_known);
+    all.stamp = m_stamp;
+    return all;
+}
+
+const std::vector<uint8_t> &SrTextures::give(Memory &&memory)
+{
+    m_vram = std::move(memory.vram);
+    for (uint32_t part = 0; part < kParts; ++part)
+        m_ids[part] = std::move(memory.ids[part]);
+    m_known = std::move(memory.known);
+    m_stamp = memory.stamp + 1u;
+    for (uint64_t &page : m_blocks)
+        page = m_stamp;
+    return m_vram;
+}
+
 void SrTextures::release(Owner &owner)
 {
     if (owner.sent && --m_sent[owner.sent].left == 0)

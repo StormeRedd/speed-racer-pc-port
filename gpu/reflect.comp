@@ -46,9 +46,13 @@ void main()
     c = max(vec3(0.0), mix(vec3(l), c, v.colour)) * (0.20 + 1.15 * smoothstep(0.05, 0.75, l)); // the bright parts are what one sees in paint
     c *= back > 0.0 ? mix(1.0, 0.7, back) : 1.0;
     vec3 o = c * fresnel * v.scenery;
+    // It is laid over the paint as it is, and nothing of the paint is taken away for it: on a clear day the sky ahead made black cars silver and yellow ones white. The sky is still
+    // seen in them, but it never gives more than a part of what the paint gives.
+    float much = dot(o, vec3(0.299, 0.587, 0.114)), most = 0.12 + 0.08 * v.scenery;
+    o *= most / (most + much) * mix(0.62, 1.30, smoothstep(0.45, 0.95, l)); // clouds and light walls stand out before the blue
     // Lamps above, as in the game's own picture, with clean edges.
     float lamps = box(p, vec2(0.075, 0.185), vec2(0.045, 0.040), 0.010) * 0.7 + box(p, vec2(0.31, 0.185), vec2(0.045, 0.042), 0.010) * 0.8 + box(p, vec2(0.78, 0.185), vec2(0.115, 0.046), 0.012);
     float line = exp(-pow((p.y - 0.645) / 0.010, 2.0)) * 0.35;
-    o += vec3(1.0, 0.985, 0.96) * (lamps + line) * v.lights;
+    o += vec3(1.0, 0.985, 0.96) * (lamps + line) * min(v.lights, 0.30);
     imageStore(result, ivec2(gl_GlobalInvocationID.xy), vec4(clamp(o, 0.0, 1.0), 128.0 / 255.0));
 }

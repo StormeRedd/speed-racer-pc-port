@@ -164,6 +164,12 @@ bool srDrive(float &steer, bool &faster, bool &brake)
     float best = 1e9f;
     size_t found = near;
     static uint32_t raced = 0u;
+    if (static const float stands = std::getenv("SR_TESTSTAND") ? static_cast<float>(std::atof(std::getenv("SR_TESTSTAND"))) : 0.0f; stands > 0.0f) // tests: it stands for so many seconds before it goes
+    {
+        static uint32_t stood = 0u; static int64_t since = 0;
+        if (stood != race) { stood = race; since = millis(); }
+        if (millis() - since < static_cast<int64_t>(stands * 1000.0f)) { steer = 0.0f; faster = brake = false; return true; }
+    }
     if (raced != race) { raced = race; way.clear(); way.push_back({lead, 0.0f}); near = found = 0; tries = 0; still = millis(); }
     for (size_t i = near > 6 ? near - 6 : 0; i < std::min(way.size(), near + 80); ++i)
         if (const float d = len(less(way[i].at, at)); d < best) { best = d; found = i; }

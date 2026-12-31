@@ -223,7 +223,7 @@ namespace
         float blue = 0.0f, night = 0.0f, stars = 0.0f, fog = 0.0f, cloudX = 0.0f, cloudZ = 0.0f, windTurn = 0.0f, windFast = 3.0f, pace = 1.0f / 120.0f;
         V cars[8];
         std::vector<std::pair<float, float>> passed[8]; // along and across the track
-        float slid[8] = {};
+        float slid[8] = {}, soaks[8] = {}, runsDown[8] = {}, runsOver[8] = {}; V leans[8]; // ... how much has gathered on it, how far that has run down its sides and over its top; which way down is for it
         V was[8]; // how each car was going
         float hitAt[8][4] = {}, hitGo[8][4] = {}, hitWay[8][4] = {}, hitLast[8] = {}, lens = 0.0f;
         struct Struck { V at, go, from; float when = -100.0f, hard = 0.0f, tag = 0.0f; } struck[12]; // blows of metal, one after the other
@@ -337,6 +337,8 @@ namespace
         g.number += 1.0f;
         g.race = 0.0f;
         g.left = false;
+        if (const char *text = std::getenv("SR_SAMEWEATHER")) // tests: every race draws the same weather
+            g.dice.seed(static_cast<unsigned>(std::atoi(text))), g.time = 0.0f;
         g.still = 0;
         g.windTurn = g.roll(0.0f, 6.283f);
         g.windFast = g.roll(1.5f, 5.0f);
@@ -405,7 +407,9 @@ namespace
             g.plan.sun = {std::cos(way) * std::cos(up), std::sin(up), std::sin(way) * std::cos(up)};
         }
         if (const char *text = std::getenv("SR_NIGHT"))
-            g.plan.night = static_cast<float>(std::atof(text));
+            g.plan.night = static_cast<float>(std::atof(text)), g.plan.stars = g.plan.night > 0.0f ? 1.0f : 0.0f;
+        if (const char *text = std::getenv("SR_HAZE")) // tests: how many clouds a dry day has
+            g.plan.haze = static_cast<float>(std::atof(text));
         if (const char *text = std::getenv("SR_FOG"))
             g.plan.fog = static_cast<float>(std::atof(text));
         g.blue = g.plan.blue;
@@ -439,7 +443,8 @@ namespace
         if (g.left)
             g.race += dt;
         g.hurry = std::max(0.0f, g.hurry - dt);
-        const float quick = g.hurry > 0.0f ? dt * 4.0f : dt;
+        static const float often4 = std::getenv("SR_TOUR") ? 40.0f : 4.0f;
+        const float quick = g.hurry > 0.0f ? dt * often4 : dt;
         // Clouds come some time before the first drops, and go after the last ones.
         const bool raining = g.race >= g.plan.begins && g.race < g.plan.ends;
         const bool clouding = g.race >= g.plan.begins - 26.0f && g.race < g.plan.ends;
@@ -505,6 +510,11 @@ namespace
 
     void send(const Data *data)
     {
+        if (static const char *const to = std::getenv("SR_DUMPLIGHT"); to && data && g.race > 8.0f) // tests: all the numbers of the light, once, eight seconds into the race
+        {
+            static bool done = false;
+            if (!done) if (FILE *f = std::fopen(to, "wb")) { done = true; std::fwrite(data, sizeof(*data), 1, f); std::fclose(f); }
+        }
         const uint8_t *from = reinterpret_cast<const uint8_t *>(data);
         if (!srvif::on())
         {
@@ -565,6 +575,17 @@ namespace
         now.valid = true;
         const Camera was = g.before[which].valid ? g.before[which] : now;
         g.before[which] = now;
+        // Tests: a photo by itself wherever the road is turned over.
+        if (static const char *const turnedOver = std::getenv("SR_TURNEDSHOT"), *const ask = std::getenv("SR_SHOTASK"); turnedOver && ask && which == 0 && g.race > 1.0f)
+        {
+            static float last = -9.0f; static int n = 0;
+            if (now.up.y < 0.35f && std::fabs(g.race - last) > (now.up.y < -0.3f ? 0.45f : 0.9f) && n < 40)
+            {
+                last = g.race;
+                std::fprintf(stderr, "[turned] photo %d at %.1f s: up %.2f %.2f %.2f, look %.2f %.2f %.2f, rain %.2f\n", ++n, g.race, now.up.x, now.up.y, now.up.z, now.dir.x, now.dir.y, now.dir.z, g.wet);
+                if (std::FILE *f = std::fopen(ask, "wb")) { std::fprintf(f, "%s_%d.png", turnedOver, n); std::fclose(f); }
+            }
+        }
         // The next picture is drawn from a little further on.
         const V moved = now.position - was.position, turned = now.dir - was.dir, leaned = now.up - was.up;
         const bool jump = length(moved) > 6.0f || length(turned) > 0.2f || length(leaned) > 0.2f;
@@ -586,7 +607,9 @@ namespace
         // At 350 km/h every drop would fly out of the middle of the picture, and nothing would be seen to fall. The rain comes along
         // for a part of the way: the drops go by as they do at a hundred, however fast it is.
         {
-            const float slip = 1.0f / (1.0f + length(g.speed[which]) / 34.0f); V &r = g.rides[which];
+            static const char *const often = std::getenv("SR_SLIP"); // tests
+            // (No more than a dozen metres each second, so that everywhere, also on a wall or below the top of a loop, it is seen to fall from the sky and not along the track.)
+            const float slip = 1.0f / (1.0f + length(g.speed[which]) / (often ? static_cast<float>(std::atof(often)) : 11.0f)); V &r = g.rides[which];
             g.slip[which] = slip;
             if (!jump) r = r + (now.position - was.position) * (1.0f - slip);
             r = {std::fmod(r.x, 4160.0f), std::fmod(r.y, 4160.0f), std::fmod(r.z, 4160.0f)}; // of 13, 32 and 80 m, like the wind
@@ -723,7 +746,16 @@ namespace srweather
         const auto now = Clock::now();
         const float dt = std::clamp(std::chrono::duration<float>(now - g.last).count(), 0.0f, 0.1f);
         g.last = now;
-        const std::string mode = srfall::without(srfall::Weather) ? "nunca" : srlobby::weather(srcfg::get().rain);
+        std::string mode = srfall::without(srfall::Weather) ? "nunca" : srlobby::weather(srcfg::get().rain);
+        if (static const char *const tour = std::getenv("SR_TOUR"); tour && ram && srRacing()) // tests: "9:sol,nublado,..." one weather after the other in one race
+        {
+            const float each = std::max(1.0f, static_cast<float>(std::atof(tour))); std::vector<std::string> all(1);
+            for (const char *c = std::strchr(tour, ':'); c && *++c;) if (*c == ',') all.emplace_back(); else all.back() += *c;
+            const size_t now8 = static_cast<size_t>(std::max(0.0f, g.race - 3.0f) / each); mode = all[std::min(now8, all.size() - 1)];
+            static float shot = -1.0f; static const char *const to = std::getenv("SR_TOURSHOT"), *const ask = std::getenv("SR_SHOTASK");
+            const float in = std::fmod(std::max(0.0f, g.race - 3.0f), each) / each; const float key = static_cast<float>(now8) + (in > 0.94f ? 0.9f : in > 0.72f ? 0.5f : -1.0f);
+            if (to && ask && now8 < all.size() && key >= static_cast<float>(now8) && key != shot) { shot = key; if (std::FILE *f = std::fopen(ask, "wb")) { std::fprintf(f, "%s_%02zu%s_%s.png", to, now8, in > 0.94f ? "b" : "a", mode.c_str()); std::fclose(f); } }
+        }
         const bool racing = ram && srRacing() && srRaceShown(), wanted = racing && srgpu::on();
         // This runs only while a race is drawn, never in the menus: that it is another race has to be asked for.
         const uint32_t races = srRaces(), same = sronline::dice();
@@ -752,6 +784,7 @@ namespace srweather
         g.racing = racing;
         g_races.store(racing && !srlobby::finished(), std::memory_order_relaxed);
         g_wetness.store(wanted ? std::max(g.wet, 0.75f * g.lies) : 0.0f, std::memory_order_relaxed);
+        if (racing) { uint32_t seen8[2] = {}; const uint32_t people8 = cameras(seen8); if (people8) { const V eye8 = vec(seen8[0] + 0x60u); const float at8[3] = {eye8.x, eye8.y, eye8.z}; srflames::inside(const_cast<uint8_t *>(ram), at8, people8 == 1u); } }
         if (!wanted)
         {
             if (racing)
@@ -952,6 +985,24 @@ namespace srweather
             if (g_mem[(car + 0x4B0u) & 0x3FFFFFFu] & 0x40u)
                 quick = std::max(quick, fast);
             g.slid[i] = std::fmod(g.slid[i] + (stands() ? 0.0f : dt) * (0.015f + 2.4f * std::pow(std::min(fast / 60.0f, 1.4f), 1.5f)), 520.0f);
+            {
+                // Drops gather while it stands or creeps, a few each second; at speed the wind drives them off to the back, the large ones first.
+                const float drizzle = g.rain * (1.0f - g.snow), falling = drizzle * ((g_mem[(car + 0x4B0u) & 0x3FFFFFFu] & 0x40u) ? 1.0f - g.under : 1.0f), calm = std::clamp(1.0f - (fast - 2.0f) / 14.0f, 0.0f, 1.0f), wind8 = std::clamp((fast - 9.0f) / 45.0f, 0.0f, 1.6f);
+                float &much = g.soaks[i];
+                if (length(moved) > 6.0f) much = 0.16f * g.wet;
+                if (!stands())
+                {
+                    const float rest = 0.13f * std::clamp(drizzle * 1.6f, 0.0f, 1.0f); // in the rain a few are always there
+                    much += dt * falling * calm * 0.060f * (1.15f - much);
+                    much += (rest - much) * (1.0f - std::exp(-dt * (wind8 * 0.85f + (falling < 0.02f ? 0.035f : 0.0f))));
+                    // Down, as the car feels it: on a wall and upside down too, and what pushes it when it speeds up or brakes.
+                    V feels = V{0.0f, -9.8f, 0.0f} - (length(push) < 3.0f && dt > 0.002f ? push * (1.0f / dt) : V{}) * 0.35f;
+                    g.leans[i] = g.leans[i] + (feels * (1.0f / 9.8f) - g.leans[i]) * (1.0f - std::exp(-dt * 3.0f));
+                    g.runsDown[i] = std::fmod(g.runsDown[i] - dt * 0.055f * dot(g.leans[i], up) * calm + 520.0f, 520.0f);
+                    g.runsOver[i] = std::fmod(g.runsOver[i] - dt * 0.040f * dot(g.leans[i], unit(forward)) * calm + 520.0f, 520.0f);
+                }
+                put(d.water[i], {std::clamp(much, 0.0f, 1.0f), g.runsDown[i], g.runsOver[i]}, 0.0f);
+            }
             put(d.car[i].forward, unit(forward), (g_mem[(car + 0x4B0u) & 0x3FFFFFFu] & 0x40u) ? 1.0f + g.slid[i] : -1.0f - g.slid[i]);
             put(d.extra[i], {srphysics::smoke(car), srphysics::brakes(car), 0.0f}, 0.0f);
             shows = shows || d.extra[i][0] > 0.02f || d.extra[i][1] > 0.02f ;

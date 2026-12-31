@@ -21,7 +21,8 @@ namespace
     constexpr uint8_t VERSION = 8;
     enum Kind : uint8_t { Find = 1, Here, Enter, No, State, Mine, Talk, Bye, Want, Piece };
 #pragma pack(push, 1)
-    struct Head { char magic[4] = {'S', 'R', 'L', 'B'}; uint8_t version = VERSION, kind = 0; uint16_t none = 0; };
+    uint16_t testGroup() { static const uint16_t n = uint16_t(std::getenv("SR_GROUP") ? std::atoi(std::getenv("SR_GROUP")) : 0); return n; } // tests: copies of another group do not see each other; 0 for everybody else
+    struct Head { char magic[4] = {'S', 'R', 'L', 'B'}; uint8_t version = VERSION, kind = 0; uint16_t none = testGroup(); };
     enum What : uint8_t { Code, Quick, List };
     struct FindP { Head h; char code[5] = {}; uint8_t what = Code, mode = 0; double sent = 0.0; };                                                     // is there a room of this name? (empty: any open one)
     struct HereP { Head h; uint64_t room = 0; char code[5] = {}, host[kNick + 1] = {}, name[2 * kName + 1] = {}; Rules rules; uint8_t people = 0, phase = 0, what = 0, quick = 0, open = 0; double sent = 0.0; };
@@ -482,6 +483,7 @@ void tick(const Me &me)
     {
         Head h; std::memcpy(&h, c.data, sizeof h); g_when = c.when;
         const auto as = [&](auto &p) { if (c.size != int(sizeof p)) return false; std::memcpy(&p, c.data, sizeof p); return true; };
+        if (h.none != testGroup()) continue;
         if (h.version != VERSION) { if (h.kind == Here && g_asking) g_trouble = Trouble::Version; continue; }
         if (h.kind == Find)
         {
@@ -505,7 +507,8 @@ void tick(const Me &me)
                     continue;
                 }
                 // Two who wait alone in a quick match, each in a room of their own, come together in one of them.
-                if (p.what == Quick && g_view.host && g_view.quick && p.rules.mode == g_view.rules.mode && seats() == 1 && g_view.phase == Phase::Waiting && p.room != g_id && p.people < 8 && (Phase(p.phase) != Phase::Racing ? p.people > 1 || !p.quick || p.room < g_id : p.open > 0))
+                static const bool aloneRoom = std::getenv("SR_ALONEROOM") != nullptr; // tests: many copies at once, each for itself
+                if (!aloneRoom && p.what == Quick && g_view.host && g_view.quick && p.rules.mode == g_view.rules.mode && seats() == 1 && g_view.phase == Phase::Waiting && p.room != g_id && p.people < 8 && (Phase(p.phase) != Phase::Racing ? p.people > 1 || !p.quick || p.room < g_id : p.open > 0))
                 {
                     const uint64_t to = p.room; std::fprintf(stderr, "[room] another one waits: I go there\n");
                     leave(); g_key = luck()(); g_room = to; g_keeper = c.from; g_asking = g_any = true; g_view.searching = true; g_since = g_heard = now; g_told = 0.0; g_said = 0;

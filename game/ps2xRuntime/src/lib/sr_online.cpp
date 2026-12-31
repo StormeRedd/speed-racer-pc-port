@@ -22,6 +22,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 #pragma comment(lib, "ws2_32.lib")
 
 // SR_ONLINE=me:port;other:address:port;...   who I am and where I listen, then the others.
@@ -459,9 +460,9 @@ namespace
             if (lowest == g_me && all && g_go == 0.0)
             {
                 // Far enough ahead for the one with the worst connection to hear of it in time.
-                double away = 0.0;
-                { std::lock_guard<std::mutex> hold(g_lock); for (const Other &o : g_other) if (o.used && !o.late) away = std::max(away, o.ping); }
-                g_go = now + std::clamp(0.35 + away * 2.5, 0.6, 2.5);
+                double away = 0.0; bool others = false;
+                { std::lock_guard<std::mutex> hold(g_lock); for (const Other &o : g_other) if (o.used && !o.late) { others = true; away = std::max(away, o.ping); } }
+                g_go = now + (others ? std::clamp(0.35 + away * 2.5, 0.6, 2.5) : 0.02); // alone nobody has to hear of it, and the picture stood still for as long
             }
             if (lowest == g_me) go = g_go;
             tell(uint8_t(2u | (g_go > 0.0 ? 4u : 0u)), {});
@@ -549,7 +550,27 @@ namespace sronline
         return false;
     }
     bool local() { return g_local; }
-    void straight(const Address &to, const void *data, size_t size)
+    void sendOut(const Address &to, const void *data, size_t size);
+    // Tests: SR_LAG="110,40,3" keeps what leaves here for so many milliseconds, up to so many more by chance, and loses so many of a hundred.
+    bool lags(const Address &to, const void *data, size_t size)
+    {
+        static const char *const text = std::getenv("SR_LAG");
+        if (!text) return false;
+        static float ms = 0.0f, more = 0.0f, lost = 0.0f;
+        struct Late { double when; Address to; std::string what; };
+        static std::mutex hold; static std::deque<Late> queue; static std::mt19937 dice(7u);
+        static const bool begun = [] {
+            std::sscanf(text, "%f,%f,%f", &ms, &more, &lost);
+            std::thread([] { for (;;) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); std::vector<Late> due; { std::lock_guard<std::mutex> h(hold); for (auto i = queue.begin(); i != queue.end();) if (i->when <= wall()) { due.push_back(*i); i = queue.erase(i); } else ++i; } for (const Late &l : due) sendOut(l.to, l.what.data(), l.what.size()); } }).detach();
+            return true; }();
+        (void)begun;
+        std::lock_guard<std::mutex> h(hold); const auto any = [] { return float(dice() & 0xFFFFu) / 65536.0f; };
+        if (any() * 100.0f < lost) return true;
+        queue.push_back({wall() + 0.001 * double(ms + more * any()), to, std::string(static_cast<const char *>(data), size)});
+        return true;
+    }
+    void straight(const Address &to, const void *data, size_t size) { if (!lags(to, data, size)) sendOut(to, data, size); }
+    void sendOut(const Address &to, const void *data, size_t size)
     {
         if (g_socket == INVALID_SOCKET || to.port == 0) return;
         sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = to.ip; a.sin_port = to.port;
@@ -1126,6 +1147,16 @@ void srCarStep(uint8_t *rdram, float dt, uint32_t at)
             if (began < 0.0) { g_count = 0.0; began = clock - total; std::fprintf(stderr, "[online] the time runs since %.4f\n", began); }
             put(info + 0x1Cu, float(clock - began));
         }
+        // So does that of the game's own cars that run here. By the pictures of a computer that fell a little behind they were there "earlier"
+        // than whom they had followed over the line: who came in as the third stood in the table as the fourth.
+        static const bool own = std::getenv("SR_OLDCLOCK") != nullptr; // tests, to compare
+        if (began >= 0.0 && !own)
+            for (int i = 0; i < 8; ++i)
+                if (const uint32_t c = carAt(rdram, i); c && c != car && !sronline::theirs(c) && !(rdram[(c + KIND) & 0x3FFFFFFu] & 2u))
+                {
+                    const uint32_t its = word(c + 0x84u);
+                    if (float total; its >= 0x100000u && its < 0x4000000u && (get(its + 0x1Cu, total), total > 0.0f)) put(its + 0x1Cu, float(clock - began));
+                }
         if (over && !g_over) { float total; get(info + 0x1Cu, total); std::fprintf(stderr, "[online] I have finished: %.3f s, at %.4f, place %u, laps %u of %u, way %.3f, best %.3f\n", total, clock, word(info + 0x34u), word(info + 0x20u), word(word(0x5ED7A4u) + 0x98u), [&] { float w; get(car + 0x488u, w); return w; }(), [&] { float w; get(info + 0x14u, w); return w; }()); told = 0.0; }
         if (g_survival) fights(rdram, race); else early(rdram, car);
         stands(rdram, car, at, s); g_lap = std::max(1, int(s.laps));
@@ -1157,6 +1188,14 @@ void srCarStep(uint8_t *rdram, float dt, uint32_t at)
                 srcalls::blow(kind, car, on, 250.0f);
                 std::fprintf(stderr, "[online] test hit %u, kind %u\n", g_hitCount, kind);
             }
+        }
+        // ... or this player is the one who is hit, all the time: alone with the game's own cars that is enough.
+        static const double struck = [] { const char *v = std::getenv("SR_TESTSTRUCK"); return v ? std::atof(v) : 0.0; }();
+        if (static double last = 0.0; struck > 0.0 && s.state == 2u && s.total > 3.0f && clock - last > struck && !over)
+        {
+            static const uint8_t kinds[8] = {0, 1, 3, 4, 5, 6, 7, 9}; static int n = 0;
+            last = clock;
+            if (const uint32_t by = carAt(rdram, seat(g_me) == 1 ? 2 : 1)) { srcalls::blow(kinds[n++ % 8], by, car, 50.0f); std::fprintf(stderr, "[online] test hit %d on me\n", n); }
         }
         static const char *const faster = std::getenv("SR_TESTTURBO"); static const double each = faster && std::strchr(faster, '.') ? std::atof(faster) : 6.0; // ... and everybody uses the turbo, every so many seconds
         if (static double last = 0.0; faster && s.state == 2u && s.total > 4.0f + float(g_me) && clock - last > each && !over) { last = clock; srcalls::ask(0x4D85A0u, at); }
@@ -1197,6 +1236,24 @@ void srCarStep(uint8_t *rdram, float dt, uint32_t at)
             }
         }
         if (g_log) std::fprintf(g_log, "M %d %.5f %.3f %.3f %.3f %.4f %.4f %.4f %.4f %.2f %.2f %.2f\n", seat(g_me), s.at, s.place.x, s.place.y, s.place.z, s.turn.w, s.turn.x, s.turn.y, s.turn.z, s.going.x, s.going.y, s.going.z);
+        // Tests: is every car as solid and as visible as it should be? Told whenever that changes.
+        static const bool solid = std::getenv("SR_SOLID") != nullptr;
+        if (solid)
+        {
+            static std::array<std::array<uint32_t, 6>, 8> last{};
+            for (int i = 0; i < 8; ++i)
+            {
+                const uint32_t c = carAt(rdram, i), b2 = c ? word(word(c + 0x7Cu) + BODY) : 0u;
+                if (b2 < 0x100000u || b2 >= 0x4000000u) continue;
+                std::array<uint32_t, 6> now6{word(c + 0x1A8u), octet(rdram, c + KIND) & 0xA2u, 0u, 0u, 0u, word(c + 0x1ACu) != 0u};
+                uint32_t g = word(b2 + 0x1Cu);
+                for (int n = 0; n < 30 && g >= 0x100000u && g < 0x4000000u && word(g + 0xCu) == b2; ++n, g = word(g + 0x10u))
+                    if (word(g + 0x40u) == 0x20u) ++now6[2], now6[3] |= word(g + 0x48u), now6[4] += (word(g + 0x48u) & 0x20u) != 0u;
+                if (now6 == last[size_t(i)]) continue;
+                last[size_t(i)] = now6;
+                std::fprintf(stderr, "[solid] place %d%s: state %u, shown %02x, %u parts, meets %08x, %u meet cars, effect %u, at %.2f\n", i, i == seat(g_me) ? " (me)" : g_theirs[size_t(i)].load(std::memory_order_relaxed) == c ? " (theirs)" : "", now6[0], now6[1], now6[2], now6[3], now6[4], now6[5], clock);
+            }
+        }
         // Does the game keep its pace? The longest time between two pictures.
         static double said = 0.0, step = 0.0, longest = 0.0; static int late = 0, pictures = 0;
         { const double now = wall(), gap = now - step; step = now; if (gap < 5.0 && gap > 0.002) { ++pictures; longest = std::max(longest, gap); late += gap > 0.034; } }
@@ -1261,7 +1318,7 @@ void srCarStep(uint8_t *rdram, float dt, uint32_t at)
         if (static V ahead{}; mine)
         {
             V at0, v; Q q; get(mine + PLACE, at0); get(mine + GOES, v); get(mine + TURN, q); if (length(v) > 4.0f) ahead = v * (1.0f / length(v)); // (as the ground lies under mine: on a slope too)
-            if (length(ahead) > 0.5f) { const int order = (place8 - seat(g_me) + 8) % 8; const float side = order & 1 ? 1.0f : -1.0f; const float level = std::max(0.2f, std::sqrt(ahead.x * ahead.x + ahead.z * ahead.z)); const V right{-ahead.z / level, 0.0f, ahead.x / level}; place = at0 + ahead * (6.0f + 8.0f * float((order - 1) / 2)) + right * (side * 2.6f); place.y += 0.1f; get(mine + GOES, going); facing = unit(q * turned(V{0.0f, side * 1.5708f, 0.0f}, 1.0f)); if (static const bool behind = std::atoi(std::getenv("SR_BESIDE")) == 2; behind) { facing = q; place = at0 + ahead * (8.0f + 7.0f * float((order - 1) / 2)) + right * (side * 1.9f); place.y += 0.1f; } }
+            if (length(ahead) > 0.5f) { const int order = (place8 - seat(g_me) + 8) % 8; const float side = order & 1 ? 1.0f : -1.0f; const float level = std::max(0.2f, std::sqrt(ahead.x * ahead.x + ahead.z * ahead.z)); const V right{-ahead.z / level, 0.0f, ahead.x / level}; static const char *const spot = std::getenv("SR_BESIDEAT"); static const float spotAhead = spot ? float(std::atof(spot)) : 6.0f, spotSide = spot && std::strchr(spot, ',') ? float(std::atof(std::strchr(spot, ',') + 1)) : 2.6f; place = at0 + ahead * (spotAhead + 8.0f * float((order - 1) / 2)) + right * (side * spotSide); place.y += 0.1f; get(mine + GOES, going); facing = unit(q * turned(V{0.0f, side * 1.5708f, 0.0f}, 1.0f)); if (static const bool behind = std::atoi(std::getenv("SR_BESIDE")) == 2; behind) { facing = q; place = at0 + ahead * (8.0f + 7.0f * float((order - 1) / 2)) + right * (side * 1.9f); place.y += 0.1f; } }
         }
     }
     V here; Q now; get(body + PLACE, here); get(body + TURN, now);

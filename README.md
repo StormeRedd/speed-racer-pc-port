@@ -52,6 +52,7 @@ The program is the game's own code converted for PC; everything else comes from 
 ### 🌧️ Weather
 - **Rain, thunderstorms, snow, fog, night, clouds and sun**, chosen by you or drawn for each race
 - Wet tracks, spray, and drops or flakes on the camera
+- **New in 3.1.1:** clouds with volume and distant rain, fog in banks, and drops that gather on a parked car and leave with the wind, at the same speed as before
 - It can change in the middle of a race
 
 ### 💥 Race
@@ -108,7 +109,7 @@ The program is the game's own code converted for PC; everything else comes from 
 |---|---|
 | `game/` | The port's own code: online, weather, physics, menus, V2 cars, paint, sound, input, settings |
 | `launcher/` | The launcher (C#, WPF) |
-| `gpu/` | The bridge to paraLLEl-GS, HD textures, reflections and car paint |
+| `gpu/` | The bridge to paraLLEl-GS, HD textures, reflections, car paint and the weather shaders |
 | `patches/` | The changes made to PS2Recomp and paraLLEl-GS |
 | `config/` | The recompiler's configuration for SLUS-21812 |
 | `tools/` | Scripts that translate the vector unit programs from your own disc |
@@ -120,7 +121,7 @@ Left out on purpose: everything made from the game itself (the translated game c
 There is no one-click build, and what is left out above has to be made from your own disc. In short, for people used to C++:
 
 1. Get [PS2Recomp](https://github.com/ran-j/PS2Recomp) at commit `d21b8ac6cdb50e76e9f5417619cc07d5b4b4dac9`, apply `patches/ps2recomp.patch` and copy `game/` over it.
-2. Get [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) at commit `e687f142dfdbe5ce43539528a45496023f74fa2d`, apply `patches/parallel-gs.patch`, and put `gpu/` beside it as `srgpu/`.
+2. Get [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) at commit `e687f142dfdbe5ce43539528a45496023f74fa2d`, apply `patches/parallel-gs.patch`, copy `gpu/parallel-gs/` over it, and put the rest of `gpu/` beside it as `srgpu/`.
 3. Take the program out of your disc, run the recompiler with `config/speed-racer.toml` and the scripts in `tools/`.
 4. Build with Visual Studio 2022 (C++), CMake and Ninja. The launcher builds with `launcher/compilar.ps1` and needs a picture of yours at `launcher/imagens/logo.png`.
 

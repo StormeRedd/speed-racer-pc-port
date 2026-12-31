@@ -1,6 +1,7 @@
 #include "sr_fast.h"
 #include "sr_calls.h"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 
@@ -68,6 +69,8 @@ namespace
             }
             if (c.routine < 0x100008u || c.routine >= 0x583000u) { g_calls.pop_front(); continue; }
             ctx->pc = c.routine;
+            static const bool always = std::getenv("SR_PAUSECALLS") != nullptr; // tests: every one is put to sleep half way
+            if (always) { g_sr.unwinding = true; return false; }
             if (!srCallAny(rdram, ctx, runtime, c.routine, g_back)) return false;
             done(rdram, ctx);
         }

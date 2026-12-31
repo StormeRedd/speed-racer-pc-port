@@ -1,0 +1,606 @@
+#version 450
+// SPDX-License-Identifier: LGPL-3.0+
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_samplerless_texture_functions : require
+layout(set = 0, binding = 7) uniform usampler2D uRoof;
+#define ROOF(c) texelFetch(uRoof, c, 0).x
+#include "sr_weather.h"
+#include "data_structures.h"
+#include "swizzle_utils.h"
+const uint V = 1048576u; // words of the memory; the samples come after it
+
+// 4: the weather goes into the game's own picture, sample by sample, so that the outlines stay as smooth as they were.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, std430) buffer VRAM { uint data[]; } vram;
+layout(set = 0, binding = 2) uniform sampler2D uScene;
+layout(set = 0, binding = 3) uniform sampler2D uDepth;
+layout(set = 0, binding = 4) uniform sampler2D uLight;
+layout(set = 0, binding = 5) uniform sampler2D uGrey;
+layout(set = 0, binding = 6) uniform sampler2D uRain;
+layout(set = 0, binding = 8) uniform sampler2D uWater;
+layout(set = 0, binding = 9) uniform sampler2D uWhite;
+
+vec3 weathered(vec3 colour, vec4 light, vec2 grey_)
+{
+	float grey = grey_.x;
+	if (grey_.y > 0.002 && grey_.y < 0.782)
+	{
+		// The paint of a car: the lamps of the game lay some white over every colour, so that red came out pink. That white goes; what is white, grey or black stays as it is.
+		float most = max(colour.r, max(colour.g, colour.b)), least = min(colour.r, min(colour.g, colour.b)), veil = least * 0.80 * smoothstep(0.14, 0.52, (most - least) / max(most, 0.01)) * smoothstep(0.34, 0.62, most); // black that shows a little of the sky is no blue
+		float full = (most - least) / max(most, 0.01);
+		colour = max(colour - veil * vec3(1.0, 1.0, colour.r >= most ? 1.30 : 1.0), vec3(0.0)) * (most / max(most - veil, 0.01)); // what is seen of the sky is blue: red would go to pink
+		colour *= 1.0 + 0.30 * smoothstep(0.50, 0.75, full) * smoothstep(0.10, 0.24, most) * smoothstep(0.75, 0.40, most); // a dark colour is still a colour
+	}
+	if (real.w > 0.0)
+	{
+		// Pale colours become fuller, full ones stay as they are; white stays white.
+		float most = max(colour.r, max(colour.g, colour.b)), least = min(colour.r, min(colour.g, colour.b));
+		colour = clamp(mix(vec3(luma(colour)), colour, 1.0 + 0.42 * real.w * (1.0 - (most - least)) * smoothstep(0.07, 0.24, most - least)), 0.0, 1.0);
+		colour = mix(colour, colour * colour * (3.0 - 2.0 * colour), 0.24 * real.w * smoothstep(0.08, 0.36, most)); // what is dark already does not go to black
+	}
+	return mix(colour, vec3(luma(colour)), grey) * light.w + light.rgb;
+}
+// Drops on the paint of a car. xy: where in the drop, -1 to 1; z: how much of a drop there is; w: a drop that breaks just now.
+// much: how much has gathered on this car, from a few small ones to a paint full of them, some of them grown together.
+vec4 lying(vec2 p, float cell, float t, float push, float much, uint seed)
+{
+	vec4 best = vec4(0.0);
+	vec2 q = p / cell;
+	ivec2 c = ivec2(floor(q));
+	float turn = t * 0.085 + rand1(uvec3(ivec3(c, seed)));
+	vec3 h = rand3(uvec3(ivec3(c, int(seed) + 9 + int(floor(turn)) * 3)));
+	float age = fract(turn), grown = smoothstep(0.0, 0.35, age) * smoothstep(1.0, 0.94, age);
+	float r = mix(0.14, 0.40, h.z * h.z) * mix(0.55, 1.0, grown) * mix(0.80, 1.18, much);
+	// The wind takes them: the big ones first, with less speed; the small ones hold on longer.
+	float hold = mix(1.15, 0.22, clamp((r - 0.10) / 0.28, 0.0, 1.0)) * mix(0.8, 1.2, h.x), gone = smoothstep(hold - 0.16, hold + 0.10, push);
+	vec2 centre = 0.5 + (h.xy - 0.5) * (1.0 - 2.2 * r);
+	centre.y -= gone * 0.35; // it slides back while it goes
+	r *= 1.0 - 0.55 * gone;
+	vec2 d = fract(q) - centre;
+	d.x += (noise2(q * 4.0, seed + 3u) - 0.5) * r * 0.45;
+	d.y /= 1.0 + push * 0.9 + gone * 2.5;
+	d /= r;
+	float k = dot(d, d);
+	if (k < 1.0 && fract(h.z * 37.0) < mix(0.10, 0.86, much))
+		best = vec4(d, smoothstep(1.0, 0.80, k) * grown * (1.0 - gone), 0.0);
+	return best;
+}
+// Drops that run: down when the car stands, backwards when it goes, and leave a wet line.
+vec4 running(vec2 p, float way, float push, float much, uint seed)
+{
+	const vec2 cell = vec2(0.075, 0.52);
+	float lane = floor(p.x / cell.x);
+	vec2 h = rand3(uvec3(ivec3(int(lane), 5, seed))).xy;
+	float y = (p.y + way * mix(0.6, 1.4, h.x)) / cell.y + h.y * 9.0, row = floor(y), f = fract(y);
+	vec3 k = rand3(uvec3(ivec3(int(lane), int(row), seed + 1u)));
+	if (k.z > mix(0.055, 0.24, much) + 0.55 * push * max(much - 0.12, 0.0)) // few while it stands; what has gathered runs off to the back when it speeds up
+		return vec4(0.0);
+	float at_x = 0.5 + (k.x - 0.5) * 0.5 + 0.10 * sin(y * 9.0 + k.y * 6.0) + 0.05 * sin(y * 23.0);
+	float x = (fract(p.x / cell.x) - at_x) * cell.x, r = mix(0.008, 0.0145, k.y);
+	vec2 d = vec2(x, (f - 0.12) * cell.y);
+	d.y /= (d.y > 0.0 ? 1.9 : 1.0) * (1.0 + push * 1.6);
+	d.x *= 1.0 + push * 0.45;
+	d /= r;
+	float body = dot(d, d);
+	if (body < 1.0)
+		return vec4(d, smoothstep(1.0, 0.8, body), 0.0);
+	// The line behind it, broken into small beads.
+	float tail = smoothstep(0.12, 0.16, f) * smoothstep(0.95, 0.25, f);
+	float bead_y = fract(p.y / 0.016 + k.x * 5.0) - 0.5, thin = r * 0.42 * tail;
+	vec2 b = vec2(x / max(thin, 1e-4), bead_y * 2.2);
+	float small = dot(b, b);
+	return small < 1.0 && tail > 0.05 ? vec4(b, smoothstep(1.0, 0.6, small) * 0.75, 0.0) : vec4(0.0);
+}
+// A drop that has just hit the paint: a point of light and a ring that opens.
+float breaking(vec2 p, float t, uint seed)
+{
+	vec2 q = p / 0.16;
+	ivec2 c = ivec2(floor(q));
+	float turn = t * 3.1 + rand1(uvec3(ivec3(c, seed)));
+	vec3 h = rand3(uvec3(ivec3(c, int(seed) + int(floor(turn)) * 7)));
+	if (h.z > state.y * 0.8 * (1.0 - track.y))
+		return 0.0;
+	float age = fract(turn), r = length(fract(q) - 0.2 - 0.6 * h.xy) * 0.16;
+	return (smoothstep(0.013, 0.004, r) * smoothstep(0.18, 0.0, age) + 0.26 * smoothstep(0.004, 0.0, abs(r - 0.010 - age * 0.06)) * smoothstep(0.45, 0.05, age));
+}
+float noise3(vec3 p, int seed)
+{
+	ivec3 i = ivec3(floor(p));
+	vec3 f = p - vec3(i);
+	f = f * f * (3.0 - 2.0 * f);
+	vec4 low, high;
+	for (int k = 0; k < 4; k++)
+	{
+		ivec3 c = i + ivec3(k & 1, k >> 1, 0);
+		low[k] = rand1(uvec3(c + 8192) + uvec3(seed, 0, 0));
+		high[k] = rand1(uvec3(c + ivec3(0, 0, 1) + 8192) + uvec3(seed, 0, 0));
+	}
+	vec4 z = mix(low, high, f.z);
+	return mix(mix(z.x, z.y, f.x), mix(z.z, z.w, f.x), f.y);
+}
+// What the track and the walls are made of, seen from near: small stones, light and dark, and the uneven coat over them. wide: of one dot, in metres.
+float grain(vec3 world, float wide)
+{
+	float all = 0.0, near = smoothstep(0.010, 0.004, wide), mid = smoothstep(0.055, 0.018, wide), far = smoothstep(0.22, 0.07, wide);
+	if (far > 0.0)
+		all += (noise3(world * 2.3, 311) - 0.5) * 0.05 * far;
+	if (mid > 0.0)
+		all += (noise3(world * 12.0, 312) - 0.5) * 0.06 * mid;
+	if (near > 0.0)
+	{
+		float stone = noise3(world * 72.0, 313); // small ones: larger they were dark flecks on the paint of the track
+		all += (smoothstep(0.55, 0.85, stone) - 0.6 * smoothstep(0.45, 0.15, stone)) * 0.060 * near;
+	}
+	return all;
+}
+// Threads of light in the air around the way of the car. They stand in the world and are met faster than anything else: near ones are long, far ones are points.
+vec3 threads(vec2 q, float w, float gone, float strong, float deep, float home)
+{
+	float r = length(q), turn = atan(q.y, q.x) / 6.2831853 + 0.5;
+	vec3 sum = vec3(0.0);
+	if (r < 0.015)
+		return sum;
+	for (int k = 0; k < 3; k++)
+	{
+		float many = k == 0 ? 70.0 : k == 1 ? 150.0 : 290.0, a = turn * many, id = mod(floor(a), many);
+		vec3 h = rand3(uvec3(int(id), 531 + k, 3)), g = rand3(uvec3(int(id), 541 + k, 5));
+		if (h.x < 0.80 - 0.42 * deep) // more of them, and longer, the further it goes
+			continue;
+		float side = mix(2.6, 17.0, h.y * h.y) , z = side * 0.95 / r; // how far away it is where one looks
+		if (z > min(w, 260.0) || z < 1.2)
+			continue;
+		float period = mix(60.0, 190.0, g.x), run = fract((z + gone * mix(1.1, 2.2, g.y)) / period + g.z * 9.0) * period, drawn = period * mix(0.10, 0.34, h.z) * mix(0.45, 1.35, deep) * (1.0 - 0.7 * home);
+		float across = abs(fract(a) - 0.5) / many * 6.2831853 * r, thin = max(0.012 / z, 0.00075) * mix(0.8, 1.7, g.x);
+		float line = exp(-across * across / (thin * thin)) + 0.16 * exp(-across * across / (thin * thin * 30.0));
+		float body = smoothstep(0.0, drawn * 0.08 + 0.5, run) * smoothstep(drawn, drawn * 0.35, run) * smoothstep(1.2, 4.0, z) * smoothstep(190.0, 45.0, z);
+		vec3 tint = g.z > 0.86 ? vec3(1.00, 0.66, 0.36) : g.z > 0.72 ? vec3(0.78, 0.62, 1.00) : mix(vec3(0.38, 0.68, 1.00), vec3(0.88, 0.96, 1.00), h.z);
+		tint = mix(tint, vec3(1.00, 0.60, 0.30), home * 0.75);
+		sum += tint * line * body * mix(0.5, 1.25, h.z);
+	}
+	return sum * strong;
+}
+// Before it breaks, the air stands before the nose like a bow of glass: what is behind it is bent, and its edge catches light. How far it bends here; z: light.
+vec3 pressed(View v, vec2 uv, int own, float press, float w)
+{
+	vec3 e = ray_at(v, uv), back = -rift_way[view_at(uv)].xyz;
+	float per = length(e), round_ = mix(1.00, 0.62, press);
+	e /= per;
+	vec3 p = v.position.xyz - (car[own].position.xyz - back * mix(3.9, 2.9, press));
+	float da = dot(e, back), hp = dot(p, back), a = 1.0 - da * da, b = dot(p, e) - hp * da - round_ * da, c = dot(p, p) - hp * hp - 2.0 * round_ * hp, disc = b * b - a * c;
+	vec3 sum = vec3(0.0);
+	if (disc <= 0.0 || a < 1e-5)
+		return sum;
+	float root = sqrt(disc);
+	for (int k = 0; k < 2; k++)
+	{
+		float t = (-b + (k == 0 ? -root : root)) / a, h = hp + t * da;
+		if (t < 0.5 || t > w * per || h < 0.0 || h > 4.2)
+			continue;
+		vec3 at = p + e * t, away = at - back * h, n = normalize(away - round_ * back), side = cross(car[own].up.xyz, car[own].forward.xyz);
+		float turn = atan(dot(away, car[own].up.xyz), dot(away, side));
+		float ripple = noise2(vec2(turn * 4.0, h * 1.5 - more.x * 13.0), 561u) * 0.6 + noise2(vec2(turn * 11.0, h * 4.0 - more.x * 24.0), 562u) * 0.4;
+		float edge = min(0.20 / (abs(dot(n, e)) + 0.08), 1.8) * smoothstep(4.2, 1.0, h) * press;
+		vec3 world = v.position.xyz + e * t;
+		sum.xy += (project(v, world + n * min(0.34 * edge * (0.35 + 1.3 * ripple), 0.30)).xy - uv);
+		sum.z += edge * edge * smoothstep(0.30, 0.85, ripple) + press * press * 0.55 * smoothstep(0.62, 0.92, noise2(vec2(turn * 9.0, h * 0.8 - more.x * 19.0), 563u)) * smoothstep(4.2, 2.2, h) * smoothstep(0.1, 0.8, h);
+	}
+	return sum;
+}
+vec3 finished(vec2 p, float wide) { return weathered(textureLod(uScene, p, wide).rgb, textureLod(uLight, p, min(wide, 4.0)), textureLod(uGrey, p, 0.0).xy); }
+vec3 finished(vec2 p) { return weathered(textureLod(uScene, p, 0.0).rgb, textureLod(uLight, p, 0.0), textureLod(uGrey, p, 0.0).xy); }
+// What lies on the lens. A drop of water is a small round glass: through it the whole view is seen, small and upside down, bright at its foot, dark at its rim.
+// Snow is white and stands before the view; what has melted of it is water.
+float ridge(vec2 p, uint seed) { return 1.0 - abs(2.0 * noise2(p, seed) - 1.0); }
+vec3 on_lens(vec3 colour, vec2 uv)
+{
+	View v = view[view_at(uv)];
+	float wide = cloud.w * size.x / size.y;
+	vec2 low = v.port.xy + 0.002, high = v.port.zw - 0.002, tall = vec2(1.0 / wide, 1.0);
+	float part = v.port.w - v.port.y;
+	if (lens.w > 0.004)
+	{
+		// Ice grows in from the corners, in feathers.
+		vec2 q = abs((uv - v.port.xy) / (v.port.zw - v.port.xy) * 2.0 - 1.0), p = vec2(uv.x * wide, uv.y) / part;
+		float rim = pow(q.x, 5.0) * 0.72 + pow(q.y, 5.0) * 0.62 + 0.34 * pow(q.x * q.y, 2.0);
+		if (rim > 0.12)
+		{
+			// Needles in three ways, 60 degrees apart, that turn a little from place to place.
+			float plate = floor(noise2(p * 3.1, 721u) * 9.0), turn = plate * 0.83 + 0.25 * noise2(p * 6.0, 722u), feather = 0.0; // each plate of ice has its own way
+			for (int k = 0; k < 3; k++, turn += 1.0471976)
+			{
+				vec2 along = vec2(cos(turn), sin(turn)), n = vec2(dot(p, along), dot(p, vec2(-along.y, along.x)));
+				float needle = ridge(n * vec2(7.0, 46.0) + float(k) * 13.0, 723u + uint(k));
+				feather = max(feather, needle * needle * needle * smoothstep(0.30, 0.62, noise2(n * vec2(9.0, 15.0) + 31.0 * float(k), 727u)));
+			}
+			float grown = smoothstep(1.10 - 0.95 * lens.w, 1.55 - 0.75 * lens.w, rim + 0.42 * (noise2(p * 3.0, 726u) - 0.35) + 0.30 * feather);
+			if (grown > 0.0)
+			{
+				vec3 soft = finished(clamp(uv + (vec2(feather, noise2(p * 40.0, 728u)) - 0.5) * 0.020 * tall, low, high), 2.6);
+				float day = mix(0.35, 1.0, clamp(luma(soft) * 1.4, 0.0, 1.0)) * more.w;
+				colour = mix(colour, soft * 0.74 + vec3(0.84, 0.92, 1.00) * day * (0.20 + 0.42 * min(feather, 1.0)), grown * 0.86);
+			}
+		}
+	}
+	if (lens.z < 0.5)
+		return colour;
+	vec4 water = textureLod(uWater, uv, 0.0), white = textureLod(uWhite, uv, 0.0);
+	if (white.x > 0.02) // a thin skin of water where a drop has run: it only bends a little
+	{
+		vec2 p = vec2(uv.x * wide, uv.y) / part * vec2(70.0, 26.0);
+		vec2 bend = vec2(noise2(p, 731u), noise2(p + 7.0, 732u)) - 0.5;
+		float thin = min(white.x, 1.0) * lens.x;
+		colour = mix(colour, finished(clamp(uv + bend * 0.016 * part * tall, low, high), 1.2) * 1.03 + 0.008 * more.w, thin * 0.85);
+	}
+	float cover = smoothstep(0.31, 0.43, water.z) * lens.x;
+	if (cover > 0.0)
+	{
+		vec2 n = water.xy / water.z;
+		float k = dot(n, n), r = max(water.w / water.z, 0.0008) / part;
+		if (k > 1.0)
+			n /= sqrt(k), k = 1.0;
+		const float all = 0.17; // how much of the view goes into a drop, whatever its size
+		vec2 look = uv - n * (0.72 + 0.62 * k) * all * part * tall;
+		look = low + abs(look - low);
+		look = high - abs(high - look);
+		vec3 inside = finished(clamp(look, low, high), clamp(log2(all * 1.25 / r) - 1.0, 0.0, 4.6));
+		inside = inside * (1.06 + 0.26 * n.y) + vec3(0.022, 0.026, 0.032) * more.w;
+		inside *= 1.0 - 0.58 * smoothstep(0.50, 1.0, k);
+		float large = smoothstep(0.003, 0.010, r);
+		inside += vec3(0.80, 0.86, 0.92) * more.w * (0.62 * smoothstep(0.34, 0.08, length(n - vec2(-0.34, -0.48))) + 0.16 * smoothstep(0.42, 0.10, length(n - vec2(0.30, 0.62)))) * large;
+		inside += vec3(0.5, 0.55, 0.65) * more.z * 0.35 * smoothstep(0.9, 0.2, k);
+		colour = mix(colour, inside, cover * mix(0.72, 0.97, large));
+	}
+	float snow = min(white.y, 1.0) * lens.y;
+	if (snow > 0.004)
+	{
+		vec3 around = textureLod(uScene, clamp(uv, low, high), 5.0).rgb;
+		float bright = min(white.z / max(white.y, 1e-3), 1.15), light = clamp(0.56 + 0.72 * luma(around), 0.0, 1.08) * mix(more.w, 1.0, 0.25) + 0.8 * more.z;
+		vec3 flake = mix(vec3(0.95, 0.98, 1.02), around * 1.2 + 0.25, 0.14) * bright * light * mix(0.62, 1.0, smoothstep(0.12, 0.62, white.y)); // thin at its rim, where it stands dark before a bright sky
+		flake += vec3(0.05, 0.07, 0.10) * min(white.w, 1.0) * light;
+		colour = mix(colour, flake, snow * 0.93);
+	}
+	return colour;
+}
+int whose(vec2 p) // the car that is seen there, or -1
+{
+	int c = int(texelFetch(uGrey, clamp(ivec2(p * size.xy), ivec2(0), ivec2(size.xy) - 1), 0).y * 255.0 + 0.5);
+	return c > 0 && c < 199 ? (c - 1) / 3 : -1;
+}
+// The fourth boost in a row: the car leaves its time. Everything around is drawn out into light, bluer ahead and darker at the sides; the car stays as it is.
+vec3 through(vec3 colour, vec2 uv, float w, int seen, uint s, uint samples, vec2 dot_at)
+{
+	int k = view_at(uv), own = int(rift_way[k].w);
+	View v = view[k];
+	vec4 r = rift[k];
+	float wide = cloud.w * size.x / size.y, begins = r.y, ends = r.z;
+	vec3 ahead = project(v, v.position.xyz + rift_way[k].xyz * 900.0), me = project(v, car[own].position.xyz);
+	vec2 q = (uv - ahead.xy) * vec2(wide, 1.0);
+	float far = length(q);
+	bool ours = seen == own;
+	vec4 now = stage[k]; // pressed, into the light, on the way back, closed
+	// The blow at the barrier: a ring of pressed air runs outwards and bends what is behind it. At the end it comes back.
+	vec2 from_me = (uv - me.xy) * vec2(wide, 1.0);
+	float away = length(from_me), ring = 0.0, push = 0.0;
+	if (begins < 1.2)
+	{
+		float at = 1.75 * (1.0 - exp(-begins * 3.4)), thick = 0.035 + 0.10 * begins, d = (away - at) / thick;
+		ring = exp(-d * d) * exp(-begins * 2.6) * r.x; push = -d * exp(-d * d) * exp(-begins * 2.6) * 0.075 * r.x;
+	}
+	float full = smoothstep(0.55, 0.90, r.x); // the softer setting goes without the rest
+	vec2 shard = vec2(0.0);
+	float cut = 0.0;
+	if (begins > 0.10 && begins < 1.3)
+	{
+		// What the ground sends back comes behind it.
+		float t = begins - 0.10, at = 1.30 * (1.0 - exp(-t * 2.7)), d = (away - at) / (0.028 + 0.07 * t);
+		ring += exp(-d * d) * exp(-t * 3.2) * 0.60 * r.x; push += -d * exp(-d * d) * exp(-t * 3.2) * 0.040 * r.x;
+	}
+	if (begins < 0.62 && full > 0.0 && !ours && away > 0.05)
+	{
+		// The air that was pressed together goes to pieces like a pane: each piece shows what is behind it from a little elsewhere, and flies off.
+		float open = exp(-begins * 4.4) * full * smoothstep(0.62, 0.45, begins), out_to = 0.10 + 2.6 * begins;
+		vec2 g = from_me / (1.0 + 2.2 * begins) * 6.5, cell = floor(g);
+		float first = 9.0, second = 9.0; vec2 which = vec2(0.0);
+		for (int y = -1; y <= 1; y++)
+			for (int x = -1; x <= 1; x++)
+			{
+				vec2 c = cell + vec2(x, y);
+				vec3 h = rand3(uvec3(ivec3(int(c.x) + 512, int(c.y) + 512, 581)));
+				float e = length(c + 0.15 + 0.7 * h.xy - g);
+				if (e < first) { second = first; first = e; which = h.yz - 0.5; }
+				else if (e < second) second = e;
+			}
+		float there = smoothstep(out_to, out_to - 0.25, away) * smoothstep(0.05, 0.22, away);
+		shard = which * 0.075 * open * there;
+		cut = exp(-pow((second - first) / 0.030, 2.0)) * open * there;
+	}
+	if (begins > 0.9 && ends > 0.5 && full > 0.0)
+	{
+		// Time beats slower here: a soft wave leaves the car with each of its beats.
+		float beat_ = fract(begins / 0.92), at = 0.10 + 1.5 * beat_, d = (away - at) / (0.05 + 0.10 * beat_), soft = exp(-d * d) * (1.0 - beat_) * (1.0 - beat_) * full * (1.0 - now.z);
+		ring += soft * 0.16; push += -d * soft * 0.016;
+	}
+	if (ends < 0.7)
+	{
+		float at = 1.35 * exp(-ends * 5.0), d = (away - at) / 0.09;
+		ring += 0.5 * exp(-d * d) * exp(-ends * 3.0); push += d * exp(-d * d) * exp(-ends * 3.0) * 0.030;
+	}
+	// Each boost knocks at it, harder and harder.
+	vec2 beat = knock[k].xy;
+	if (beat.x < 1.0)
+	{
+		float at = (0.55 + 0.75 * beat.y) * (1.0 - exp(-beat.x * 4.2)), d = (away - at) / (0.030 + 0.07 * beat.x);
+		ring += exp(-d * d) * exp(-beat.x * 4.0) * 0.55 * beat.y; push += -d * exp(-d * d) * exp(-beat.x * 3.4) * 0.042 * beat.y;
+	}
+	// The same blow runs over the track and along the walls, and lets each thing tremble as it comes there.
+	float wave = 0.0;
+	if ((begins < 1.6 || ends < 0.5) && w < SKY)
+	{
+		float there = length(v.position.xyz + ray_at(v, uv) * w - car[own].position.xyz);
+		float reach = begins < 1.6 ? 2.0 + 125.0 * begins : 70.0 * (1.0 - ends * 2.0), thick = 1.2 + reach * 0.09, d = (there - reach) / thick;
+		wave = exp(-d * d) * (begins < 1.6 ? exp(-begins * 1.7) * min(1.0, r.x * 1.5) : 0.35);
+		push += -d * wave * 0.030;
+	}
+	vec2 bend = (away > 1e-4 ? from_me / away * push / vec2(wide, 1.0) : vec2(0.0)) + shard;
+	float light = 0.0;
+	if (now.x > 0.02 && !ours)
+	{
+		vec3 bow = pressed(v, uv, own, now.x, w);
+		bend += bow.xy; light = bow.z;
+		// While the cone closes, all that is around is drawn towards the car for a moment.
+		bend += from_me / max(away, 1e-3) / vec2(wide, 1.0) * now.w * now.w * 0.045 * smoothstep(0.06, 0.5, away);
+	}
+	float shiver = r.x * smoothstep(0.10, 0.5, far) * (1.0 - smoothstep(0.0, 1.5, begins) * 0.75);
+	bend += (vec2(noise2(q * 9.0 + vec2(0.0, more.x * 7.0), 551u), noise2(q * 9.0 + vec2(5.0, more.x * 8.0), 552u)) - 0.5) * 0.0075 * shiver;
+	if (!ours && dot(bend, bend) > 1e-8 || abs(push) > 0.002)
+	{
+		vec2 p = clamp(uv + bend, vec2(0.002), vec2(0.998));
+		if (ours || whose(p) != own)
+		{
+			colour = finished(p);
+			if (abs(push) > 0.004) // the colours part where it is bent hardest
+			{
+				vec2 off = bend * 0.45;
+				colour = vec3(finished(clamp(p - off, vec2(0.002), vec2(0.998))).r, colour.g, finished(clamp(p + off, vec2(0.002), vec2(0.998))).b);
+			}
+		}
+	}
+	if (!ours && r.x > 0.003)
+	{
+		// The eye stays open for some metres of the way: light is drawn into lines, what is dark gives way to it.
+		vec3 world = v.position.xyz + ray_at(v, uv) * min(w, 420.0);
+		vec2 line = project(v, world + rift_way[k].xyz * (w < 400.0 ? 7.5 : 30.0) * mix(0.35, 1.5, now.y) * (1.0 - 0.75 * now.z) * r.x * (seen >= 0 ? 0.06 : 1.0)).xy - uv;
+		float long_ = length(line * vec2(wide, 1.0));
+		line *= min(1.0, 0.30 / max(long_, 1e-4));
+		if (long_ > 0.0015)
+		{
+			int taps = samples >= 4u ? 6 : samples == 2u ? 9 : 14;
+			float grains = fract(52.9829189 * fract(dot(dot_at, vec2(0.06711056, 0.00583715))) + float(s) / float(samples));
+			float soft = clamp(log2(long_ * size.y / float(taps)) - 0.5, 0.0, 4.2); // between two looks nothing is left out
+			grains = 0.5 + (grains - 0.5) * mix(0.24, 0.45, smoothstep(0.25, 0.85, away)); // beside the car whole looks are left out: there the grain would show
+			bool near_us = away < 0.75; // wide looks beside the car would take its paint along
+			vec2 step_ = line * exp2(soft) / max(long_ * size.y, 1e-3) * 1.3;
+			vec4 all = vec4(colour, 1.0) * 0.5;
+			for (int i = 0; i < taps; i++)
+			{
+				float along = (float(i) + grains) / float(taps);
+				vec2 p = uv + line * (along - 0.15);
+				if (any(lessThan(p, vec2(0.002))) || any(greaterThan(p, vec2(0.998))) || whose(p) == own)
+					continue;
+				float clear = 1.0;
+				if (near_us)
+				{
+					vec2 side = step_.yx * vec2(1.0, -1.0);
+					clear = float(whose(p + step_) != own) * float(whose(p - step_) != own) * float(whose(p + side) != own) * float(whose(p - side) != own);
+					if (clear > 0.0) // and just outside of that, half of it: no hard step from one look to the next
+						clear = 0.25 * (float(whose(p + step_ * 1.8) != own) + float(whose(p - step_ * 1.8) != own) + float(whose(p + side * 1.8) != own) + float(whose(p - side * 1.8) != own));
+					if (clear <= 0.0) continue;
+				}
+				vec3 c = finished(p, soft);
+				float bright = luma(c), weight = clear * (0.30 + 3.0 * min(bright * bright, 1.0)) * smoothstep(-0.02, 0.16, along) * smoothstep(1.02, 0.62, along); // no hard ends
+				all += vec4(c, 1.0) * weight;
+			}
+			colour = mix(colour, all.rgb / all.a, min(1.0, long_ * 60.0) * min(1.0, r.x * 1.6));
+		}
+		if (full > 0.0) // for every sample: each of them is a dot of the screen
+		{
+			float parts = full * smoothstep(0.30, 1.0, far) * mix(0.35, 1.0, now.y) * (1.0 - 0.6 * now.z);
+			if (parts > 0.05)
+			{
+				vec2 off = (uv - ahead.xy) * 0.011 * parts, a = clamp(uv + off, vec2(0.002), vec2(0.998)), b = clamp(uv - off, vec2(0.002), vec2(0.998));
+				if (whose(a) != own && whose(b) != own)
+					colour += (vec3(finished(a, 1.5).r, 0.0, finished(b, 1.5).b) - vec3(finished(uv, 1.5).r, 0.0, finished(uv, 1.5).b)) * 0.40;
+			}
+			// Where it was a moment ago it still is, for a while: larger, paler, bluer each time.
+			vec2 to_me = uv - me.xy;
+			if (seen != own && abs(to_me.x) < 0.42 && abs(to_me.y) < 0.42)
+				for (int i = 3; i > 0; i--)
+				{
+					float grow = 1.0 + (float(i) - 0.35 * fract(begins / 0.46)) * 0.17 * smoothstep(0.25, 1.2, begins);
+					vec2 p = me.xy + to_me / grow + vec2(0.0, -0.004 * float(i));
+					float there = 0.0; // soft at its edge, the older the softer
+					float edge = 0.0035 + 0.0030 * float(i);
+					for (int e = 0; e < 4; e++)
+						there += whose(p + vec2(float(e & 1) - 0.5, (float(e >> 1) - 0.5) * wide) * edge * 2.0) == own ? 0.25 : 0.0;
+					if (there > 0.0)
+						colour = mix(colour, finished(whose(p) == own ? p : mix(p, me.xy, 0.06), 1.5) * mix(vec3(0.55, 0.82, 1.25), vec3(1.25, 0.80, 0.60), now.z) + vec3(0.02, 0.05, 0.10), (0.15 - 0.035 * float(i)) * there * full * (1.0 - 0.8 * now.z));
+				}
+		}
+		// Ahead the light grows bluer and brighter, beside and behind it goes to violet and fades.
+		float beside = smoothstep(0.12, 1.05, far);
+		vec3 most = min(colour, vec3(1.0)), other = most * most * (3.0 - 2.0 * most); // (the sun is brighter than white)
+		other = mix(colour, other, 0.55);
+		vec3 front = mix(vec3(0.97, 1.02, 1.10), vec3(0.88, 1.06, 1.32), now.y), around = mix(vec3(0.82, 0.80, 0.94), vec3(0.58, 0.47, 0.88), now.y);
+		other *= mix(mix(front, vec3(1.16, 0.98, 0.80), now.z), mix(around, vec3(0.98, 0.72, 0.60), now.z), beside); // coming back it is redder
+		other *= mix(1.0, 0.60, smoothstep(250.0, 650.0, w));
+		colour = mix(colour, other, min(1.0, r.x * 1.15));
+		colour += vec3(0.50, 0.76, 1.00) * exp(-far * far * mix(150.0, 45.0, now.y)) * mix(0.16, 0.40, now.y) * (1.0 - now.z) * r.x * smoothstep(80.0, 250.0, w);
+		colour += threads(q, w, r.w, r.x, now.y, now.z);
+		// Deep in the light, bows of it stand across the way and are passed one after the other.
+		if (now.y > 0.35 && far > 0.02)
+		{
+			float z = 13.0 / far, bow = fract((z + r.w * 1.35) / 210.0) * 210.0, turn = atan(q.y, q.x);
+			if (z < min(w, 300.0))
+				colour += vec3(0.42, 0.62, 1.00) * exp(-bow * bow / (6.0 + z * 0.35)) * smoothstep(0.35, 1.0, now.y) * (1.0 - now.z) * smoothstep(300.0, 90.0, z) * smoothstep(9.0, 22.0, z) * smoothstep(0.25, 0.8, noise2(vec2(turn * 2.2, floor((z + r.w * 1.35) / 210.0)), 571u)) * 0.30 * r.x;
+		}
+	}
+	if (!ours)
+	{
+		colour += vec3(0.72, 0.86, 1.00) * light * 0.17 * mix(0.35, 1.0, more.w);
+		colour *= 1.0 - 0.38 * now.w * now.w * smoothstep(0.25, 1.1, away); // the breath before it
+	}
+	colour += vec3(0.78, 0.88, 1.00) * wave * 0.30;
+	colour += vec3(0.75, 0.88, 1.00) * ring * 0.42 + vec3(0.80, 0.92, 1.00) * cut * 0.55;
+	float flash = exp(-begins * 10.0) * step(begins, 1.0) * min(1.0, r.x * 2.0) + 0.40 * exp(-ends * 8.0) * step(ends, 1.0);
+	return mix(colour, vec3(0.88, 0.95, 1.00), min(flash * mix(1.0, 0.50, smoothstep(0.0, 0.8, far)), 0.88));
+}
+void main()
+{
+	uvec2 at = gl_GlobalInvocationID.xy;
+	uvec2 whole = uvec2(size.xy) >> 1u;
+	if (any(greaterThanEqual(at, whole)))
+		return;
+	uint c = swizzle_PS2(at.x, at.y, place.x * PGS_BLOCKS_PER_PAGE, place.y, place.z, 4 * V - 1u);
+	uint z = swizzle_PS2(at.x, at.y, place.w * PGS_BLOCKS_PER_PAGE, place.y, place2.x, 4 * V - 1u);
+	uint samples = max(place2.y, 1u), zmask = place2.x == PSMZ24 ? 0xffffffu : ~0u;
+	bool many = samples > 1u && (vram.data[c + V] & 0xffffffu) == 0xffffffu, deep = samples > 1u && (vram.data[z + V] & zmask) == zmask;
+	uint alone = vram.data[c], alone_z = vram.data[z] & zmask;
+	vec3 sum = vec3(0.0);
+	float shake = rand1(uvec3(at, uint(more.x * 240.0))) - 0.5;
+	for (uint s = 0u; s < samples; s++)
+	{
+		vec2 sub = vec2(0.5);
+		if (samples == 2u)
+			sub.y = (float(s) + 0.5) * 0.5;
+		else if (samples == 4u)
+			sub = (vec2(s >> 1u, s & 1u) + 0.5) * 0.5;
+		else if (samples == 8u)
+		{
+			// The 4x4 checkerboard: s = (y & 1) | (x & 2) | ((y & 2) << 1), and x & 1 is y & 1.
+			uint low = s & 1u, high_x = (s >> 1u) & 1u, high_y = (s >> 2u) & 1u;
+			sub = (vec2(high_x * 2u + low, high_y * 2u + low) + 0.5) * 0.25;
+		}
+		else if (samples >= 16u)
+			sub = (vec2(((s >> 3u) & 1u) * 2u + ((s >> 1u) & 1u), ((s >> 2u) & 1u) * 2u + (s & 1u)) + 0.5) * 0.25;
+		vec2 uv = (vec2(at) + sub) / vec2(whole);
+		uint old = many ? vram.data[c + (2u + s) * V] : alone;
+		float w = DEPTH_SCALE / (float(deep ? vram.data[z + (2u + s) * V] & zmask : alone_z) + DEPTH_BIAS);
+		// Of the four places around, those as far away as this sample.
+		vec2 p = uv * size.xy - 0.5;
+		ivec2 b = ivec2(floor(p));
+		vec2 f = p - vec2(b);
+		vec4 light = vec4(0.0);
+		float grey = 0.0, weight = 0.0, closest = 0.0;
+		int code = 0;
+		for (int i = 0; i < 16; i++)
+		{
+			// The four around count most; the ring outside them calms the grain of the reflections.
+			ivec2 o = ivec2(i & 3, i >> 2) - 1, t = clamp(b + o, ivec2(0), ivec2(size.xy) - 1);
+			float there = texelFetch(uDepth, t, 0).x;
+			vec2 away = (vec2(o) - f) * 0.62;
+			float k = exp(-dot(away, away) * 1.9);
+			k *= 1.0 / (0.004 + abs(there - w) / w);
+			light += texelFetch(uLight, t, 0) * k;
+			vec2 g = texelFetch(uGrey, t, 0).xy;
+			grey += g.x * k;
+			weight += k;
+			if (k > closest)
+			{
+				closest = k;
+				code = int(g.y * 255.0 + 0.5);
+			}
+		}
+		float snowy = code >= 200 ? float(code - 200) / 55.0 : 0.0;
+		code = code >= 200 ? 0 : code;
+		vec3 was = unpackUnorm4x8(old).rgb;
+		vec2 bent = fires.x > 0u ? (textureLod(uGrey, uv, 0.0).zw - 0.5019608) / 32.0 : vec2(0.0);
+		if (dot(bent, bent) > 1e-7) // hot air behind a fire
+			was = mix(was, textureLod(uScene, clamp(uv + bent, vec2(0.002), vec2(0.998)), 0.0).rgb, smoothstep(0.0003, 0.0010, length(bent)));
+		vec3 colour = weathered(was, light / weight, vec2(grey / weight, float(code) / 255.0));
+		bool below = code == 199; // the car seen from below: not of stone as the ground is, and dry
+		code = below ? 0 : code;
+		if (real.z > 0.0 && code == 0 && !below && w < 160.0)
+		{
+			View v = view[view_at(uv)];
+			float solid = 1.0 - 0.9 * smoothstep(0.80, 0.98, max(was.r, max(was.g, was.b)));
+			// From some speed on nobody sees single stones: they would only be torn and flicker.
+			colour *= 1.0 + mix(1.0, 0.10, smoothstep(12.0, 55.0, length(v.speed.xyz))) * (1.0 - 0.92 * snowy) * real.z * solid * (1.0 - 0.55 * max(state.z, track.z)) * grain(v.position.xyz + ray_at(v, uv) * w, w * (v.frustum.y - v.frustum.x) / (float(whole.x) * sqrt(float(samples))));
+		}
+		if (code > 0 && state.z > 0.02 && w < 22.0)
+		{
+			View v = view[view_at(uv)];
+			Car c = car[(code - 1) / 3];
+			int face = (code - 1) % 3;
+			vec3 world = v.position.xyz + ray_at(v, uv) * w, rel = world - c.position.xyz, across = cross(c.up.xyz, c.forward.xyz);
+			vec3 own = vec3(dot(rel, across), dot(rel, c.up.xyz), dot(rel, c.forward.xyz));
+			float fast = clamp(c.position.w / 60.0, 0.0, 1.4);
+			vec2 p = face == 0 ? own.xz : face == 1 ? own.yz : own.xy;
+			float run = abs(c.forward.w) - 1.0;
+			vec4 bead = vec4(0.0);
+			vec2 look_p = p;
+			float near = smoothstep(22.0, 9.0, w);
+			int own_car = (code - 1) / 3;
+			float much = water[own_car].x;
+			if (face == 1 && fast < 0.15) // the sides of a car that stands: down, wherever down is for it
+				look_p = p.yx, run = water[own_car].y;
+			if (face == 2)
+				run = water[own_car].y * 1.1;
+			else if (face == 0)
+				run += water[own_car].z;
+			vec4 a = running(look_p, run, face == 2 ? 0.0 : fast, much, 71u);
+			vec4 b1 = lying(look_p, 0.050, more.x, fast, much, 81u), b2 = lying(look_p + 3.1, 0.026, more.x * 1.2, fast * 0.7, much, 91u);
+			// Where the car is small on the screen (two people on one screen) a drop is less than a dot: it would only be grit on the paint.
+			float mote = w * (v.frustum.y - v.frustum.x) / float(whole.x);
+			a.z *= smoothstep(0.0140, 0.0080, mote);
+			b1.z *= smoothstep(0.0095, 0.0058, mote);
+			b2.z *= smoothstep(0.0070, 0.0048, mote);
+			bead = a.z > 0.0 ? a : b1.z > 0.0 ? b1 : b2 * vec4(1.0, 1.0, 0.8, 1.0);
+			float wetness = near * smoothstep(0.05, 0.6, state.z);
+			if (bead.z > 0.0)
+			{
+				// The directions of the paint, as they are seen on the screen.
+				vec3 u_axis = face == 1 ? c.up.xyz : across, v_axis = face == 2 ? c.up.xyz : c.forward.xyz;
+				if (look_p != p) { vec3 hold = u_axis; u_axis = v_axis; v_axis = hold; }
+				vec2 su = project(v, world + u_axis * 0.01).xy - uv, sv = project(v, world + v_axis * 0.01).xy - uv;
+				vec2 e = su * bead.x + sv * bead.y;
+				float r2 = min(dot(bead.xy, bead.xy), 1.0), long_e = max(length(su) + length(sv), 1e-6);
+				vec2 seen = e / long_e; // up on the screen is less than 0
+				// Through the drop the world is upside down; its foot gathers the light of the sky, its head is darker.
+				vec2 through = clamp(uv - e * 3.4, vec2(0.002), vec2(0.998));
+				vec3 inside = weathered(textureLod(uScene, through, 0.6).rgb, light / weight, vec2(grey / weight, float(code) / 255.0));
+				vec3 open = vec3(0.62, 0.65, 0.70) * more.w;
+				inside = inside * mix(0.62, 1.12, smoothstep(-0.8, 0.8, seen.y)) + open * 0.16 * smoothstep(0.0, 0.9, seen.y);
+				inside *= 1.0 - 0.42 * smoothstep(0.55, 1.0, r2);
+				float shine = smoothstep(0.34, 0.10, length(seen - vec2(-0.16, -0.30)));
+				inside += open * shine * 0.95;
+				colour = mix(colour, inside, bead.z * wetness * 0.92);
+			}
+			if (face == 0)
+				colour += vec3(0.42, 0.45, 0.49) * more.w * breaking(p, more.x, 101u) * near * (1.0 - covered(c.position.xyz));
+		}
+		if (rift[view_at(uv)].x > 0.003 || rift[view_at(uv)].z < 0.7 || stage[view_at(uv)].x > 0.02 || knock[view_at(uv)].x < 1.0)
+			colour = through(colour, uv, w, code > 0 ? (code - 1) / 3 : -1, s, samples, vec2(at) + 0.5);
+		vec4 seen = textureLod(uRain, uv, 0.0);
+		if (seen.y + seen.z + seen.w > 0.004)
+		{
+			// What a blow leaves in the air: dust, chips of paint and metal, and sparks that are their own light.
+			float day = more.w * mix(1.0, 0.42, night.x);
+			colour = mix(colour, vec3(0.60, 0.575, 0.54) * day, min(seen.z, 0.72));
+			colour = mix(colour, vec3(0.075, 0.072, 0.078) * day, min(seen.w, 0.92));
+			// Cooling iron: red where it is faint, yellow, then white. It covers a little too, or it would be lost before a bright wall.
+			float hot = min(seen.y, 1.6), core = smoothstep(0.45, 1.15, hot);
+			colour = mix(colour, vec3(1.00, 0.50, 0.12), min(hot * 0.42, 0.55)) + vec3(0.95, 0.38, 0.07) * hot * 0.80 + vec3(0.40, 0.62, 0.62) * core;
+		}
+		float rain = min(seen.x, mix(0.75, 0.92, track.y));
+		colour = mix(colour, mix(mix(vec3(0.66, 0.70, 0.75), min(colour * 1.35 + 0.10, vec3(0.80)), 0.45), vec3(0.93, 0.95, 0.99), track.y) * min(mix(more.w, 1.0, 0.35 * (1.0 - night.x)) + 1.1 * more.z, mix(1.35, 1.04, track.y)), rain); // the lightning is seen in the drops
+		if (lens.z > 0.5 || lens.w > 0.004)
+			colour = on_lens(colour, uv);
+		colour = clamp(colour + shake / 255.0, 0.0, 1.0);
+		sum += colour;
+		if (samples > 1u)
+			vram.data[c + (2u + s) * V] = (packUnorm4x8(vec4(colour, 0.0)) & 0xffffffu) | (old & 0xff000000u);
+	}
+	vram.data[c] = (packUnorm4x8(vec4(sum / float(samples), 0.0)) & 0xffffffu) | (alone & 0xff000000u);
+	if (samples > 1u)
+		vram.data[c + V] = ~0u;
+}

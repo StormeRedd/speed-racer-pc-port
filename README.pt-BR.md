@@ -52,6 +52,7 @@ O programa é o código do próprio jogo convertido para PC; todo o resto vem do
 ### 🌧️ Clima
 - **Chuva, tempestade, neve, neblina, noite, nublado e sol**, escolhidos por você ou sorteados em cada corrida
 - Pista molhada, respingos, e gotas ou flocos na câmera
+- **Novo na 3.1.1:** nuvens com volume e chuva ao longe, neblina em camadas, e gotas que juntam no carro parado e saem com o vento, sem perder velocidade
 - Pode mudar no meio da corrida
 
 ### 💥 Corrida
@@ -108,7 +109,7 @@ O programa é o código do próprio jogo convertido para PC; todo o resto vem do
 |---|---|
 | `game/` | O código do port: online, clima, física, menus, carros V2, pintura, som, controles e ajustes |
 | `launcher/` | O launcher (C#, WPF) |
-| `gpu/` | A ligação com o paraLLEl-GS, texturas em HD, reflexos e pintura dos carros |
+| `gpu/` | A ligação com o paraLLEl-GS, texturas em HD, reflexos, pintura dos carros e os desenhos do clima |
 | `patches/` | As mudanças feitas no PS2Recomp e no paraLLEl-GS |
 | `config/` | A configuração do recompilador para o SLUS-21812 |
 | `tools/` | Scripts que traduzem os programas da unidade vetorial a partir do seu disco |

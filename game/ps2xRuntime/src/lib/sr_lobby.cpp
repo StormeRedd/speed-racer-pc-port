@@ -1889,7 +1889,10 @@ static void coats()
 }
 void draw(int width, int height)
 {
-    srwords::keep(); srgarage::work(); coats();
+    // SR_PACE=1: which part of it held a picture up.
+    static const bool told_ = std::getenv("SR_PACE") != nullptr; auto last_ = std::chrono::steady_clock::now();
+    const auto part = [&](const char *what) { if (!told_) return; const auto n = std::chrono::steady_clock::now(); if (const float ms = std::chrono::duration<float, std::milli>(n - last_).count(); ms > 4.0f) std::fprintf(stderr, "[pace] lobby: %s %.1f ms\n", what, ms); last_ = n; };
+    srwords::keep(); part("words"); srgarage::work(); part("garage"); coats(); part("coats");
     Step step = g_step;
     voices(step != Step::Menu && step != Step::Off);
     if (step == Step::Off)
@@ -1902,7 +1905,7 @@ void draw(int width, int height)
         if (static bool told = false; !told) { told = true; srmods::asks([](int car) -> int { const Step at = g_step; static const bool all8 = std::getenv("SR_ALLV2") != nullptr; /* tests: the cars of the machine too */ if (at != Step::Off && at != Step::Menu) return !all8 && (g_newerRaces.load() >> car & 1u) == 0 ? 0 : car == g_ownRaces.load() ? 1 : 2; int count = 0; const Pilot *const all = pilots(count); if (car >= count) return 0; const auto a = sronline::solo(); const bool two = srPlayers() >= 2; for (int n = 0; n < (two ? 2 : 1); ++n) if (_stricmp(a.cars[n].c_str(), all[car].car.c_str()) == 0) return !newerOf(car) ? 0 : two ? 2 : 1; /* each half of a divided screen shows both cars, at half the height: the lighter form, or the pictures come late */ return 0; }); }
         if (g_skin == KCars && srcfg::get().modern) { const int by = g_byKeys; feel(false, false); g_byKeys = by; for (const Key k : {Left, Right}) if (g_versions && hit(k)) g_selAt = now(); if (!versionKeys() && hit(Version)) { const int car = castOf()[size_t(castAt(g_skinPlace.driver))]; if (srgarage::versions(car)) openVersions(car); } }
         else { g_versions = false; g_hands = {}; }
-        const bool dressed_ = skins(width, height);
+        part("before the skins"); const bool dressed_ = skins(width, height); part("skins");
         if (now() - g_wipeAt < 0.36) { begin(width, height); wiping(); end(); }
         if (g_people) meet(); // after the first visit people may still write and call
         versions(); if (!g_news.empty()) { begin(width, height); news(); end(); }
@@ -1922,8 +1925,8 @@ void draw(int width, int height)
         if (g_internet < 0) { g_after = Screen::Modes; pick(Screen::Net) = 0; g_screen = Screen::Net; }
         std::fprintf(stderr, "[lobby] open, %s\n", g_nick.empty() ? "no nick yet" : g_nick.c_str());
     }
-    srroom::tick(self()); meetPhotos(srroom::view()); meet();
-    follow(); names(); step = g_step;
+    part("before the room"); srroom::tick(self()); part("room"); meetPhotos(srroom::view()); part("photos"); meet(); part("meet");
+    follow(); names(); step = g_step; part("follow");
     // How the race goes on.
     if (step == Step::Racing) fighting();
     if (step == Step::Racing && (sronline::stage() >= 8 || fought())) { g_step = step = Step::Done; g_raceMenu = false; g_hands = {}; g_sceneAt = now(); std::fprintf(stderr, "[lobby] results\n"); }
@@ -1955,8 +1958,8 @@ void draw(int width, int height)
         if (sronline::gone() || now() > g_loadBy) { g_step = Step::Racing; rest(); leaves(width, height, SModes); opens(); }
         return;
     }
-    begin(width, height);
-    if (step == Step::Racing) { if (!g_raceMenu && sronline::stage() < 6) tags(width, height); hud(); whole(); talkers(rightEdge() - 54, sronline::fight().on ? 438.0f : 308.0f); news(); if (sronline::taking()) { box(690, 960, 540, 54, {18, 21, 36, 225}, {120, 84, 214, 255}, 2, 10); text(960, 976, T("Um bot dirige at\u00E9 voc\u00EA assumir o carro"), 20, kWhite, Plain, 'c'); } if (srfall::still() > 12.0f) { dim(110); const Pop window; popup(560, 400, 800, 200, T("CORRIDA ONLINE"), kRed); text(960, 480, T("O jogo parou neste PC"), 30, kWhite, Plain, 'c'); text(960, 532, T("Feche e abra de novo. O registro ficou guardado."), 20, kGrey, Plain, 'c'); } else if (g_raceMenu) raceMenu(); else if (hit(Start)) { g_raceMenu = true; g_popAt = g_selAt = now(); } }
+    part("before the screen"); begin(width, height); part("begin");
+    if (step == Step::Racing) { if (!g_raceMenu && sronline::stage() < 6) tags(width, height); part("tags"); hud(); part("hud"); whole(); part("whole"); talkers(rightEdge() - 54, sronline::fight().on ? 438.0f : 308.0f); news(); part("news"); if (sronline::taking()) { box(690, 960, 540, 54, {18, 21, 36, 225}, {120, 84, 214, 255}, 2, 10); text(960, 976, T("Um bot dirige at\u00E9 voc\u00EA assumir o carro"), 20, kWhite, Plain, 'c'); } if (srfall::still() > 12.0f) { dim(110); const Pop window; popup(560, 400, 800, 200, T("CORRIDA ONLINE"), kRed); text(960, 480, T("O jogo parou neste PC"), 30, kWhite, Plain, 'c'); text(960, 532, T("Feche e abra de novo. O registro ficou guardado."), 20, kGrey, Plain, 'c'); } else if (g_raceMenu) raceMenu(); else if (hit(Start)) { g_raceMenu = true; g_popAt = g_selAt = now(); } }
     else if (step == Step::Done) { results(); talkers(1880, 40); }
     else if (step == Step::Going) { preparing(); talkers(1880, 40); }
     else

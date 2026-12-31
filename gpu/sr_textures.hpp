@@ -90,6 +90,19 @@ private:
     struct Sent { std::vector<uint8_t> data; uint32_t psm = 0, width = 0, blockWidth = 0, blockHeight = 0, across = 0, left = 0; };
     struct Owner { uint32_t sent = 0, block = 0; }; // sent 0: the bytes are in place
     void fetch(uint32_t block);
+public:
+    // What the game put into the video memory. It outlives the card: a drawing that starts again gets it back (much of it is sent only once).
+    struct Memory
+    {
+        std::vector<uint8_t> vram;
+        std::vector<uint64_t> ids[kParts];
+        std::unordered_map<uint64_t, uint64_t> known;
+        uint64_t stamp = 0;
+    };
+    Memory take();
+    const std::vector<uint8_t> &give(Memory &&memory);
+
+private:
     template <typename F> void eachBlock(const ParallelGS::TextureDescriptor &desc, uint32_t width, uint32_t height, F &&f);
     void release(Owner &owner);
     uint64_t contentName(const ParallelGS::TextureDescriptor &desc, uint32_t width, uint32_t height, const uint8_t *vram);
