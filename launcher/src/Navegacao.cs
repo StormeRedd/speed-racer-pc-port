@@ -26,7 +26,7 @@ namespace Largada
 
     public partial class Launcher
     {
-        static readonly string[] Tabs = { "Game", "Video", "Sound", "Pads", "Textures", "Extras" };
+        static readonly string[] Tabs = { "Game", "Video", "Sound", "Pads", "Textures", "Extras", "Weak" };
         HashSet<string> held = new HashSet<string>();
         DateTime repeatAt, backSince;
         FocusRing ring;

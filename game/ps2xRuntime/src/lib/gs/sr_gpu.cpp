@@ -93,7 +93,7 @@ namespace srgpu
         o.log = logLine;
         o.textures = srcfg::get().textures.c_str();
         o.textureDump = srcfg::get().textureDump.c_str();
-        o.useTextures = srcfg::get().replaceTextures ? 1u : 0u;
+        o.useTextures = (srcfg::get().replaceTextures ? 1u : 0u) | (srcfg::get().lean ? 2u : 0u);
         g_on = g_lib.start(&o) != 0;
         reflect(srcfg::get().reflect);
         return g_on;
@@ -148,10 +148,10 @@ namespace srgpu
             g_lib.configure(samples, highResolution, sharpTextures);
     }
 
-    void useTextures(bool use)
+    void useTextures(bool use, bool small)
     {
         if (g_on)
-            g_lib.textures(use ? 1u : 0u);
+            g_lib.textures((use ? 1u : 0u) | (small ? 2u : 0u));
     }
 
     void reflect(uint32_t percent)

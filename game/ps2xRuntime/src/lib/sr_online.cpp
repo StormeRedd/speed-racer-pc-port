@@ -591,7 +591,12 @@ namespace sronline
         queue.push_back({wall() + 0.001 * double(ms + more * any()), to, std::string(static_cast<const char *>(data), size)});
         return true;
     }
-    void straight(const Address &to, const void *data, size_t size) { if (!lags(to, data, size)) sendOut(to, data, size); }
+    bool mute() // tests: SR_TESTMUTE="every,for" in seconds: in the race nothing leaves here for a while, now and then
+    {
+        static float every = 0.0f, for8 = 0.0f; static const bool on = [] { const char *v = std::getenv("SR_TESTMUTE"); return v && std::sscanf(v, "%f,%f", &every, &for8) == 2; }();
+        return on && g_go > 0.0 && wall() > g_go + 8.0 && std::fmod(wall() - g_go, double(every)) < double(for8);
+    }
+    void straight(const Address &to, const void *data, size_t size) { if (!mute() && !lags(to, data, size)) sendOut(to, data, size); }
     void sendOut(const Address &to, const void *data, size_t size)
     {
         if (g_socket == INVALID_SOCKET || to.port == 0) return;
@@ -913,6 +918,7 @@ namespace
         s.laps = uint8_t(word(rdram, info + 0x20u)); s.round = uint8_t(word(rdram, laps + 0x24u));
         s.total = real(rdram, info + 0x1Cu); s.lap = real(rdram, info + 0x10u); s.best = real(rdram, info + 0x14u); s.points = word(rdram, info + 0x30u);
         s.fight = fighting(rdram, at);
+        if (const float way = real(rdram, car + 0x488u); way > 0.0f && way < 1000.0f) s.fell = -way; // how far it is, as only its own game knows for certain (srWay)
         if (const int k = placeOf(rdram, car); k >= 0)
         {
             const uint64_t n = g_knock[size_t(k)].load(std::memory_order_relaxed);
@@ -1083,6 +1089,58 @@ float srHealth(uint8_t *rdram, uint32_t meter, float health)
 }
 // The game's own dial of the laps shows the time that is left: its texts are changed on the way to the screen.
 static void dial(float left) { g_dial = int(std::ceil(left)); }
+
+// How far a car is (+0x488, in laps) is what the game puts the cars in order by. It follows each car from one piece of the track to the next one beside it. A car that somebody else
+// drives and that came back to the track elsewhere, or that was not heard of for a moment, is suddenly some pieces further: the game stayed on the old piece, for minutes, and whoever
+// led the race there was the last one here. So its own game tells how far it is, and that counts; and the game is put on the right piece again. (0x4BCE70 has just worked it out.)
+void srWay(uint8_t *rdram, uint32_t car)
+{
+    if (!sronline::on() || !sronline::theirs(car)) return;
+    static const bool before = std::getenv("SR_OLDWAY") != nullptr; // tests, to compare
+    static const double lose = std::getenv("SR_TESTSTRAY") ? number("SR_TESTSTRAY") : 0.0; // tests: every so many seconds the piece of track is another one, half a lap away
+    const int k = placeOf(rdram, car); if (k < 0) return;
+    struct Told { uint32_t race = 0u; double at = 0.0; float way = 0.0f, rate = 0.0f; double wrong = 0.0, seated = 0.0, lost = 0.0; }; static std::array<Told, 8> all{};
+    Told &o = all[size_t(k)]; if (o.race != g_raceCount) { o = {}; o.race = g_raceCount; }
+    State s; double age = 0.0; const double now = wall();
+    {
+        std::lock_guard<std::mutex> hold(g_lock);
+        const Shown &shown = g_shown[size_t(k)]; const int owner = driver(k, now);
+        if (!shown.has || owner < 0 || owner == g_me || shown.from != owner) return;
+        s = shown.car; age = std::clamp(now + g_other[size_t(owner)].offset - s.at, 0.0, 1.2);
+    }
+    const auto put = [&](uint32_t a, auto v) { static_assert(sizeof v == 4); std::memcpy(rdram + (a & 0x7FFFFFCu), &v, 4); };
+    const auto sound = [](uint32_t a) { return a >= 0x100000u && a < 0x8000000u && !(a & 3u); };
+    const uint32_t route = word(rdram, word(rdram, word(rdram, 0x5ED460u) + 0x30u) + 0xB8u), follows = word(rdram, car + 0x19Cu), laps = word(rdram, car + 0x1A0u);
+    if (!sound(route) || !sound(follows) || !sound(laps) || s.state == 6u) return;
+    const uint32_t pieces = word(rdram, route + 0x20u), list = word(rdram, route + 0x24u), lengths = word(rdram, route + 0x34u), known = word(rdram, route + 0x30u); if (pieces < 2u || pieces > 4000u || !sound(list)) return;
+    const float whole = sound(lengths) && known > 0u && known < 5000u ? std::clamp(real(rdram, lengths + known * 4u - 4u), 500.0f, 500000.0f) : 5000.0f, each = 1.0f / float(pieces), shift = real(rdram, 0x5EBF94u);
+    // Which piece lies there: the other way round to what 0x4621C0 does.
+    const auto piece = [&](float way) -> uint32_t
+    {
+        const int at = int(std::floor((way - std::floor(way)) * float(pieces) + shift)) % int(pieces); const uint32_t course = word(rdram, route + 4u); const bool back = sound(course) && word(rdram, course + 0x54u) != 0u;
+        const uint32_t one = word(rdram, list + uint32_t(back ? int(pieces) - 1 - at : at) * 8u); if (!sound(one)) return 0u;
+        const uint32_t side = word(rdram, one + (word(rdram, one + 0x20u) ? 0x1Cu : 0x18u)); return sound(side) && sound(word(rdram, side + 4u)) ? word(rdram, side + 4u) : 0u;
+    };
+    const auto seat8 = [&](float way) { const uint32_t to = piece(way); if (to) { srcalls::ask(0x3ECF40u, follows, to); put(laps + 0x28u, -1.0f); if (word(rdram, word(rdram, car + 0x84u) + 0x20u) > 0u) put(laps + 0x20u, uint32_t(std::clamp(int((way - std::floor(way)) * 8.0f), 0, 7))); } return to != 0u; };
+    if (lose > 0.0 && s.state == 2u && s.total > 5.0f && now - o.lost > lose) { o.lost = now; seat8(real(rdram, car + 0x488u) + 0.5f); std::fprintf(stderr, "[way] test: place %d is lost, %u pieces, %.0f m\n", k, pieces, whole); return; }
+    const float told = -s.fell; if (before || !(told > 0.0f) || told > 1000.0f) return; // (one that is out in the survival, or a 3.2, does not say)
+    if (s.at != o.at)
+    {
+        const float dt = float(s.at - o.at), by = told - o.way; // what it drives in a second, without the leaps
+        if (o.at > 0.0 && dt > 0.001f && dt < 0.5f && std::fabs(by) < 400.0f * dt / whole + 2.0f * each) o.rate += (by / dt - o.rate) * std::min(1.0f, dt / 0.15f); else o.rate = 0.0f;
+        o.at = s.at; o.way = told;
+    }
+    const float is = told + (s.state == 2u ? o.rate * float(age) : 0.0f), part = real(rdram, car + 0x498u), here = part + std::round(is - part), off = std::fabs(here - is);
+    const bool right = part >= 0.0f && off < 0.35f * each + 20.0f / whole;
+    put(car + 0x488u, right ? here : is); // (as long as both say the same: where it is seen)
+    if (right || s.state != 2u) { o.wrong = 0.0; return; }
+    if (o.wrong == 0.0) o.wrong = now;
+    else if (now - o.wrong > 0.15 && now - o.seated > 0.5)
+    {
+        o.seated = now; const bool found = seat8(is);
+        static int said = 0; if (found && ++said < 200) std::fprintf(stderr, "[way] place %d: the track here was lost at %.4f, it is at %.4f: set right, at %.2f\n", k, here, is, now);
+    }
+}
 
 // Who is out, and whether it is decided: told by the game that drives each car.
 static void fights(uint8_t *rdram, uint32_t race)
@@ -1382,6 +1440,8 @@ void srCarStep(uint8_t *rdram, float dt, uint32_t at)
             last = clock;
             if (const uint32_t by = carAt(rdram, seat(g_me) == 1 ? 2 : 1)) { srcalls::blow(kinds[n++ % 8], by, car, 50.0f); std::fprintf(stderr, "[online] test hit %d on me\n", n); }
         }
+        static const double breaks = number("SR_TESTBREAKS"); // ... or it breaks every so many seconds, and comes back to the track
+        if (static double last = 0.0; breaks > 0.0 && s.state == 2u && s.total > 6.0f && clock - last > breaks && !over) { last = clock; put(word(car + 0x1A4u) + 0x64u, 0.0f); srcalls::ask(0x4B8DB0u, car, 0u); std::fprintf(stderr, "[way] test: I break at %.4f\n", g_way[size_t(seat(g_me))].load()); }
         static const char *const faster = std::getenv("SR_TESTTURBO"); static const double each = faster && std::strchr(faster, '.') ? std::atof(faster) : 6.0; // ... and everybody uses the turbo, every so many seconds
         if (static double last = 0.0; faster && s.state == 2u && s.total > 4.0f + float(g_me) && clock - last > each && !over) { last = clock; srcalls::ask(0x4D85A0u, at); }
         if (static double last = 0.0; g_log && std::fabs(clock - last) > 0.1)

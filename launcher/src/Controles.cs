@@ -31,7 +31,7 @@ namespace Largada
             new PadButton("Square", "Golpe para a esquerda", "J", "FaceWest", false),
             new PadButton("Circle", "Golpe para a direita", "L", "FaceEast", false),
             new PadButton("Cross", "Girar 180° · Confirmar", "Space", "FaceSouth", false),
-            new PadButton("Triangle", "Freio de mão · Voltar", "I", "FaceNorth", false),
+            new PadButton("Triangle", "Olhar para trás · Voltar", "I", "FaceNorth", false),
             new PadButton("R3", "Pular", "C", "RightStick", false),
             new PadButton("Select", "Trocar a câmera", "Backspace", "Back", false),
             new PadButton("RUp", "Pulo para a frente", "T", "-RightY", true),
@@ -43,7 +43,7 @@ namespace Largada
             new PadButton("Left", "Menu: esquerda · Virar", "Left", "DPadLeft", false),
             new PadButton("Right", "Menu: direita · Virar", "Right", "DPadRight", false),
             new PadButton("Start", "Pausar", "Return", "Start", false),
-            new PadButton("L3", "Olhar para trás", "Z", "LeftStick", false),
+            new PadButton("L3", "Freio de mão", "Z", "LeftStick", false),
             new PadButton("LUp", "", "", "-LeftY", true),
             new PadButton("LDown", "", "", "+LeftY", true)
         };

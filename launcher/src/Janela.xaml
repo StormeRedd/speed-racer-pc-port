@@ -271,6 +271,7 @@
             <RadioButton x:Name="NavPads" Style="{StaticResource Nav}" Content="Controles" GroupName="nav"/>
             <RadioButton x:Name="NavTextures" Style="{StaticResource Nav}" Content="Texturas" GroupName="nav"/>
             <RadioButton x:Name="NavExtras" Style="{StaticResource Nav}" Content="Extras" GroupName="nav"/>
+            <RadioButton x:Name="NavWeak" Style="{StaticResource Nav}" Content="PC fraco" GroupName="nav"/>
             <Button x:Name="Community" Style="{StaticResource NavLink}" Content="Comunidade" ToolTip="Abre o nosso Discord: ache gente para correr, fale por voz e saiba das novidades antes."/>
           </StackPanel>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,8,0">
@@ -300,6 +301,13 @@
                 </Grid>
               </Border>
             </StackPanel>
+
+            <Border x:Name="WeakCard" VerticalAlignment="Bottom" Visibility="Collapsed" Background="#2B2416" BorderBrush="#F2B33D" BorderThickness="1" CornerRadius="10" Padding="18,14">
+              <StackPanel>
+                <TextBlock Text="Esta placa de vídeo não roda o jogo" FontWeight="SemiBold" FontSize="16"/>
+                <TextBlock x:Name="WeakText" Style="{StaticResource Sub}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
 
             <Border x:Name="NewVersion" VerticalAlignment="Bottom" Visibility="Collapsed" Background="#2B1A22" BorderBrush="#E3342F" BorderThickness="1" CornerRadius="10" Padding="18,14">
               <DockPanel>

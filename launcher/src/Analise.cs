@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -87,7 +88,7 @@ namespace Largada
                 new Level("Alto", "tudo ligado", new[] { "Serrilhado", "2", "Realce", "25", "Luzes", "60", "Reflexo", "100", "Velocidade", "100", "Barreira", "100", "Batidas", "100", "Lente", "100", "Detalhes", "100", "TexturasNitidas", "true", "Texturas", "true" }),
                 new Level("Ultra", "tudo no máximo", new[] { "Serrilhado", "3", "Realce", "50", "Luzes", "100", "Reflexo", "150", "Velocidade", "150", "Barreira", "100", "Batidas", "100", "Lente", "160", "Detalhes", "100", "TexturasNitidas", "true", "Texturas", "true" }) };
             // Do mais nítido para o mais leve de cada nível: fica o primeiro que o PC segura na corrida mais pesada; se nenhum, o último.
-            int[][] tries = { new[] { 60, 2, 60, 1 }, new[] { 120, 4, 120, 2, 60, 4, 60, 2 }, new[] { 120, 8, 120, 4, 60, 16, 60, 8, 60, 4 }, new[] { 120, 16, 120, 8 } };
+            int[][] tries = { new[] { 60, 2, 60, 1, 30, 1 }, new[] { 120, 4, 120, 2, 60, 4, 60, 2 }, new[] { 120, 8, 120, 4, 60, 16, 60, 8, 60, 4 }, new[] { 120, 16, 120, 8 } };
             if (ScreenHolds) tries = new[] { tries[0], new[] { 60, 4, 60, 2 }, new[] { 60, 8, 60, 4 }, new[] { 60, 16 } };
             Best = Levels[0];
             for (int i = 0; i < Levels.Length; i++)
@@ -117,7 +118,8 @@ namespace Largada
         // Os mesmos nomes das opções. A resolução fica no automático: começa no que o teste achou e o jogo continua cuidando na corrida.
         public string[] Values()
         {
-            var all = new List<string> { "Amostras", "0", "Quadros", Rate.ToString(), "VSync", "true", "Monitor", "true" };
+            // Só cabe na resolução do PS2: é o modo para PC fraco que dá conta, com 60 ou 30 quadros.
+            var all = new List<string> { "Amostras", "0", "Quadros", Math.Max(60, Rate).ToString(), "VSync", "true", "Monitor", "true", "Leve", Samples == 1 ? Rate.ToString() : "0" };
             all.AddRange(picture);
             return all.ToArray();
         }
@@ -143,6 +145,62 @@ namespace Largada
             ShowFindings();
         }
 
+        // A placa desenha o jogo? O próprio jogo responde, em cerca de um segundo, sem janela. Placa aprovada só é vista de novo quando o jogo muda.
+        PcReport card;
+        PcReport Weak { get { return pcReport != null && pcReport.Finished && pcReport.NoCard ? pcReport : card != null && card.Finished && card.Text("serve") == "0" ? card : null; } }
+        bool askedCard, warnedCard;
+        Process checking;
+
+        static string CardText(PcReport r)
+        {
+            string name = r.Text("placa");
+            return L.F("{0}: falta o Vulkan 1.3, que o jogo usa para desenhar. Atualize o driver no site da fabricante e abra o launcher de novo. Se este aviso continuar, a placa é antiga demais: o jogo abre, mas fica lento e não dá para correr.", string.IsNullOrEmpty(name) ? L.T("Placa de vídeo") : name)
+                + (r.Text("fabricante") == "Intel" ? " " + L.T("Na Intel, os processadores da 6ª geração em diante costumam ter.") : "");
+        }
+
+        void ShowCard()
+        {
+            bool show = Weak != null && tab == "Game" && Get<Border>("NewVersion").Visibility != Visibility.Visible;
+            if (show) Get<TextBlock>("WeakText").Text = CardText(Weak);
+            Get<Border>("WeakCard").Visibility = Vis(show);
+        }
+
+        void CheckCard()
+        {
+            if (askedCard || pc.Problem() != null || pc.Running() || measuring != null) return;
+            askedCard = true;
+            Get<Border>("NewVersion").IsVisibleChanged += delegate { ShowCard(); }; // os dois avisos usam o mesmo lugar: a versão nova vem primeiro
+            string exe = pc.Exe, folder = pc.Folder, file = Path.Combine(Path.Combine(folder, "cache"), "placa.txt");
+            var t = new Thread(delegate()
+            {
+                PcReport found = null;
+                try
+                {
+                    if (File.Exists(file) && File.GetLastWriteTimeUtc(file) > File.GetLastWriteTimeUtc(exe)) found = new PcReport(File.ReadAllText(file, Encoding.UTF8));
+                    if (found == null || found.Text("serve") != "1")
+                    {
+                        found = null;
+                        if (File.Exists(file)) File.Delete(file);
+                        using (Process p = checking = Process.Start(new ProcessStartInfo(exe, "--placa") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = folder }))
+                            if (!p.WaitForExit(20000)) p.Kill();
+                            else if (File.Exists(file)) found = new PcReport(File.ReadAllText(file, Encoding.UTF8));
+                    }
+                }
+                catch (Exception) { } // sem resposta, não avisa nada
+                checking = null;
+                if (found != null) Window.Dispatcher.BeginInvoke((Action)delegate { card = found; ShowCard(); });
+            });
+            t.IsBackground = true; t.Start();
+        }
+
+        // Quem clica em Jogar no meio desta olhada quer jogar.
+        void StopCardCheck()
+        {
+            Process p = checking;
+            if (p == null) return;
+            try { p.Kill(); p.WaitForExit(2000); } catch (Exception) { }
+        }
+
         static string File_(string folder) { return Path.Combine(Path.Combine(folder, "cache"), "analise.txt"); }
 
         public void Analyse()
@@ -150,6 +208,7 @@ namespace Largada
             if (measuring != null || !Ready) return;
             fresh = firstTime; firstTime = stopped = false;
             pcReport = null;
+            StopCardCheck();
             if (pc.Running()) { Failed(); return; }
             string file = File_(pc.Folder);
             try
@@ -175,7 +234,7 @@ namespace Largada
                 measuring.Dispose(); measuring = null;
                 if (stopped) { pcReport = null; ShowFindings(); return; }
                 if (pcReport == null || !pcReport.Finished) { pcReport = null; Failed(); return; }
-                pcReport.Decide();
+                pcReport.Decide(); ShowCard();
                 if (fresh) Configure(pcReport.Best);
                 else { ShowFindings(); Say("Footer", L.T("Pronto. Suas opções continuam iguais: clique em Usar no nível que você quiser."), Good); }
             };
@@ -224,11 +283,11 @@ namespace Largada
             string free = r.Text("memoria"); Finding("Memória", free == null ? null : Math.Round(r.Number("memoria") / 1024.0) + " GB");
             string size = (r.Text("tela") ?? "").Replace("x", " x ");
             Finding("Monitor", size == "" ? null : r.Number("hzmaximo") > r.Number("hz") + 1 ? L.F("{0}, em {1} Hz de até {2} Hz", size, r.Text("hz"), r.Text("hzmaximo")) : size + ", " + r.Text("hz") + " Hz");
-            Finding("Placa de vídeo", r.NoCard ? "?" : r.Text("quadro8") != null || r.Finished ? r.Text("placa") : null);
+            Finding("Placa de vídeo", r.NoCard ? (string.IsNullOrEmpty(r.Text("placa")) ? "?" : r.Text("placa")) : r.Text("quadro8") != null || r.Finished ? r.Text("placa") : null);
             if (measuring != null || !r.Finished) return;
+            if (r.NoCard) { Note("Esta placa de vídeo não roda o jogo", Warn, true); Note(CardText(r), Warn, false); return; }
             Note(L.F("Seu PC é de nível {0}.", L.T(r.Best.Name)), Good, true);
-            if (!r.NoCard) for (int i = r.Levels.Length - 1; i >= 0; i--) LevelRow(r.Levels[i], r.Levels[i] == r.Best);
-            if (r.NoCard) Note("A placa de vídeo não respondeu ao teste. Atualize o driver dela e analise de novo.", Warn, false);
+            for (int i = r.Levels.Length - 1; i >= 0; i--) LevelRow(r.Levels[i], r.Levels[i] == r.Best);
             if (r.ScreenHolds) Note(L.F("Seu monitor mostra até {0} Hz, por isso ficou em 60.", r.Text("hzmaximo")), Dim, false);
             else if (r.Best.Rate == 120 && r.Number("hz") + 1 < 120) Note(L.F("Seu monitor chega a {0} Hz, mas está em {1} Hz. Em tela cheia ou janela sem borda, o jogo muda sozinho na corrida.", r.Text("hzmaximo"), r.Text("hz")), Dim, false);
             if (r.Busy) Note(L.F("Outros programas estão usando {0}% do processador e {1}% da placa de vídeo, e isso baixa as contas. Feche tudo e analise de novo.", r.Text("ocupado"), r.Text("placaocupada")), Warn, true);

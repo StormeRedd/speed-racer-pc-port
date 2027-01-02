@@ -22,7 +22,8 @@ namespace srgpu
     void vsync(const uint64_t privileged[15], uint32_t field); // PMODE to BGCOLOR
     uint32_t readTransfer(uint8_t *out, uint32_t bytes);
     void configure(uint32_t samples, bool highResolution, bool sharpTextures); // while running
-    void useTextures(bool use);                                                // while running
+    void useTextures(bool use, bool small); // small: only the smaller sizes of each, for a weak computer
+                                                  // while running
     void reflect(uint32_t percent);                                           // while running
     void buttons(const wchar_t *folder);                                      // pictures of the buttons; while running
     void paint(const uint64_t *names, uint32_t count, const uint8_t *rgba, uint32_t side, bool dull, uint32_t faces = 1); // a painted car, see srgpu.h; any thread

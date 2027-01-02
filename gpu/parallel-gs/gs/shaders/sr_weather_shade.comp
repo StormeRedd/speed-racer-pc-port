@@ -1819,6 +1819,12 @@ void main()
 		stays *= 1.0 - mist.a;
 	}
 #ifdef SPACE
+	if (sky < 1.0 && space.x > 2.5 && space.x < 4.5)
+	{
+		// The temple and the black hole are dark places, but a driver has to see the road, also with the light picture: what lies in the dark there is lifted, what is bright stays as it is.
+		vec3 seen = scene * stays + light, tint = space.x > 3.5 ? vec3(0.84, 0.88, 1.40) : vec3(1.30, 0.86, 0.80);
+		light += (seen * (space.x > 3.5 ? 1.25 : 0.85) + tint * (space.x > 3.5 ? 0.062 : 0.042) * (0.70 + 0.30 * n.y)) * (1.0 - smoothstep(0.03, 0.42, luma(seen))) * (1.0 - sky) * (car_seen >= 0 ? 0.45 : 1.0);
+	}
 	if (int(space.x + 0.5) == 3) // the volcanoes of the temple, and its storm of fire
 		temple_fires(v.position.xyz, eye, sky > 0.5 ? 60000.0 : w * length(ray), space.y, light, stays);
 	if (stones.x + stones.y > 0.0)

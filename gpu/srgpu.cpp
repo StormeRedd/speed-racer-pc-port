@@ -235,7 +235,7 @@ struct Engine
                 break;
             case KindTextures:
                 if (textures)
-                    textures->setUse(a.arg != 0);
+                    textures->setSmall((a.arg & 2u) != 0), textures->setUse((a.arg & 1u) != 0);
                 break;
             case KindPanel:
             {
@@ -313,10 +313,17 @@ struct Engine
         Hacks hacks;
         hacks.backbuffer_promotion = options.promoteBackbuffer != 0;
         gs->set_hacks(hacks);
+        if (std::getenv("SR_CARDTIMES")) // tests: how long the card takes with each part of a picture
+        {
+            DebugMode mode;
+            mode.timestamps = true;
+            gs->set_debug_mode(mode);
+        }
         if (!textureFolder.empty() || !textureDump.empty())
         {
             textures = std::make_unique<SrTextures>(*device);
-            textures->open(textureFolder, textureDump, options.useTextures != 0);
+            textures->setSmall((options.useTextures & 2u) != 0);
+            textures->open(textureFolder, textureDump, (options.useTextures & 1u) != 0);
             gs->set_texture_replacer(textures.get());
             char line[96];
             std::snprintf(line, sizeof(line), "[gpu] %u replacement textures in the folder\n", textures->stats.files);
@@ -483,6 +490,21 @@ struct Engine
         }
         device->next_frame_context();
         ++frames;
+        if (static const bool times = std::getenv("SR_CARDTIMES") != nullptr; times && frames % 180 == 0)
+        {
+            static const char *const names[] = {"host to memory", "copies", "palettes", "textures", "setup", "binning", "shading", "readback", "screen"};
+            static double before[int(TimestampType::Count)] = {};
+            std::string line = "[card] ms a picture:";
+            for (int i = 0; i < int(TimestampType::Count); ++i)
+            {
+                const double all = gs->get_accumulated_timestamps(TimestampType(i));
+                char one[64];
+                std::snprintf(one, sizeof(one), " %s %.2f,", names[i], (all - before[i]) * 1000.0 / 180.0);
+                line += one;
+                before[i] = all;
+            }
+            std::fprintf(stderr, "%s\n", line.c_str());
+        }
         if (frames % 60 == 0)
         {
             // What the other programs leave of the card's memory changes all the time. Beyond it Windows moves pictures out and

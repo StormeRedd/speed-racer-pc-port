@@ -1061,7 +1061,7 @@ namespace
     bool taken(int key) { for (const int k : srcfg::get().keys) if (k == key) return true; return false; } // drives the car
     int voiceKey() { if (!taken(g_voiceKey)) return g_voiceKey; for (const int k : kVoiceKeys) if (!taken(k)) return k; return KEY_V; }
     std::string talkKeyName(int key) { return key == KEY_LEFT_CONTROL ? "Ctrl" : std::string(1, char(key)); }
-    std::string padName(bool race) { const bool xbox = !std::strcmp(srButtonKind(), "xbox"); return race ? xbox ? "LS" : "L3" : xbox ? "RB" : "R1"; }
+    std::string padName(bool race) { return race ? T("direcional para cima") : !std::strcmp(srButtonKind(), "xbox") ? "RB" : "R1"; } // in the race the left stick pressed in is the hand brake
     void phoneScreen()
     {
         const srroom::View &v = srroom::view(); if (!v.in) { to(Screen::Modes); return; }
@@ -1129,7 +1129,7 @@ namespace
             for (int i = 0; i < 8; ++i) if (v.seats[i].used) if (const Mute *const m = muteOf(v.seats[i].nick)) loud[size_t(i)] = m->voice ? 0.0f : std::pow(float(m->volume) / 70.0f, 1.6f);
             static const bool none = std::getenv("SR_NOPADS") != nullptr, testing = std::getenv("SR_FAKEPADS") != nullptr;
             if (!g_typing && !(g_screen == Screen::Pilot && !racing && voiceKey() == KEY_V)) held = IsKeyDown(voiceKey()); if (g_screen == Screen::Room && !racing && !g_talking) held = held || g_hands.now[R1];
-            if (!none && srpads::on() && (testing || IsWindowFocused())) for (int n = 0; n < srpads::count(); ++n) held = held || srpads::value(n, srcfg::get().buttons[srcfg::L3]) > 0.5f;
+            if (!none && srpads::on() && (testing || IsWindowFocused())) for (int n = 0; n < srpads::count(); ++n) held = held || srpads::value(n, srcfg::get().buttons[racing ? srcfg::Up : srcfg::L3]) > 0.5f;
             static bool was = false; if (held && !was && racing && g_voice.on && g_voice.mic == "-") note(T("Seu microfone est\u00E1 desligado: ligue na sala, em Fone")); was = held;
         }
         srvoice::tick(room, v.me, seats, loud, held, v.in && g_screen == Screen::Phone && !racing);

@@ -422,7 +422,7 @@ vec4 fire_roof(vec3 dir, bool fine)
 	vec2 q = dir.xz / (up + 0.13) * 0.62 + vec2(t * 0.021, t * 0.012);
 	float a = clouds(q, fine ? 5 : 3), b = fine ? clouds(q * 1.9 + a * 1.5 - vec2(t * 0.035, 0.0), 4) : 0.45, body = smoothstep(0.30, 0.62, a) * smoothstep(-0.02, 0.10, up);
 	float seam = smoothstep(0.50, 0.68, b) * smoothstep(0.78, 0.45, a), pulse = 0.65 + 0.35 * sin(t * 0.8 + a * 14.0);
-	vec3 c = mix(vec3(0.075, 0.038, 0.048), vec3(0.235, 0.085, 0.060), b) + vec3(0.62, 0.17, 0.035) * smoothstep(0.45, 0.02, up) * (0.25 + 0.75 * b) + lava_glow(0.30 + 0.5 * seam) * seam * pulse * 0.72;
+	vec3 c = mix(vec3(0.180, 0.090, 0.098), vec3(0.370, 0.155, 0.105), b) + vec3(0.62, 0.17, 0.035) * smoothstep(0.45, 0.02, up) * (0.25 + 0.75 * b) + lava_glow(0.30 + 0.5 * seam) * seam * pulse * 0.72;
 	vec3 at; float bolt = storm_flash(at);
 	if (bolt > 0.01)
 		c += vec3(1.0, 0.62, 0.42) * bolt * exp(-dot(dir - at, dir - at) * 9.0) * smoothstep(0.30, 0.65, b) * 0.55;
@@ -455,7 +455,7 @@ vec3 temple_sky(vec3 dir, int octaves)
 	float up = dir.y, time = more.x * 0.010, d = acos(clamp(dot(dir, sun.xyz), -1.0, 1.0));
 	// An evening that never ends: gold low in the sky and round the star, wine above it, then a deep violet night.
 	float warm = exp(-d * 1.15);
-	vec3 c = mix(mix(mix(vec3(0.430, 0.150, 0.130), vec3(0.900, 0.430, 0.130), warm), mix(vec3(0.165, 0.060, 0.170), vec3(0.430, 0.130, 0.120), warm), smoothstep(-0.02, 0.24, up)), vec3(0.030, 0.018, 0.078), smoothstep(0.14, 0.80, up));
+	vec3 c = mix(mix(mix(vec3(0.430, 0.150, 0.130), vec3(0.900, 0.430, 0.130), warm), mix(vec3(0.165, 0.060, 0.170), vec3(0.430, 0.130, 0.120), warm), smoothstep(-0.02, 0.24, up)), vec3(0.120, 0.066, 0.190), smoothstep(0.14, 0.80, up));
 	c += vec3(1.0, 0.50, 0.17) * 0.42 * exp(-d * 2.9);
 	if (fine)
 	{
@@ -477,7 +477,7 @@ vec3 temple_sky(vec3 dir, int octaves)
 	{
 		vec2 q = dir.xz / (up + 0.16);
 		float a = fine ? clouds(q * 0.55 + vec2(time, time * 0.4), 5) : clouds(q * 0.55 + vec2(time, time * 0.4), 2), body = smoothstep(0.50, 0.80, a) * smoothstep(0.02, 0.14, up) * smoothstep(0.95, 0.40, up);
-		vec3 smoke = mix(vec3(0.075, 0.034, 0.060), vec3(0.760, 0.310, 0.110), smoothstep(0.40, 0.02, up) * 0.45 * (0.35 + warm) + 0.40 * exp(-d * 2.0));
+		vec3 smoke = mix(vec3(0.170, 0.084, 0.110), vec3(0.760, 0.310, 0.110), smoothstep(0.40, 0.02, up) * 0.45 * (0.35 + warm) + 0.40 * exp(-d * 2.0));
 		c = mix(c, smoke, body * 0.80 * smoothstep(0.14, 0.34, d + 0.10));
 	}
 	if (space.y > 0.004)
@@ -570,9 +570,9 @@ vec3 deep_space(vec3 dir, bool fine) // light as it is, not yet for the screen
 	float wide = exp(-b * b / 0.0132) + 0.22 * exp(-b * b / 0.09), bulge = 0.95 * exp(-b * b / 0.0225) * exp(-16.0 * (1.0 - dot(dir, core)));
 	float lane = clamp((n2 * 0.55 + n1 * 0.45 - 0.475) * 9.0, 0.0, 1.0) * exp(-(b + 0.012) * (b + 0.012) / 0.0072);
 	float light = (wide * clamp((n1 - 0.30) * 2.1, 0.0, 1.0) * (0.30 + 1.1 * near) + bulge) * (1.0 - 0.90 * lane);
-	vec3 c = vec3(0.0035, 0.0050, 0.0150) + mix(vec3(0.30, 0.46, 1.0), vec3(1.0, 0.58, 0.30), clamp(0.75 * near + 0.6 * lane, 0.0, 1.0)) * pow(max(light, 0.0), 1.5) * 0.34;
+	vec3 c = mix(vec3(0.0150, 0.0125, 0.0400), vec3(0.0250, 0.0120, 0.0300), n1) + mix(vec3(0.30, 0.46, 1.0), vec3(1.0, 0.58, 0.30), clamp(0.75 * near + 0.6 * lane, 0.0, 1.0)) * pow(max(light, 0.0), 1.4) * 0.60;
 	vec4 gas = nebula(dir, vec3(0.155, 0.215, 0.430), vec3(0.440, 0.205, 0.165), vec3(0.700, 0.780, 0.900), 0.34, fine, 480);
-	c += gas.rgb * gas.rgb * 0.95 + gas.rgb * 0.020;
+	c += gas.rgb * gas.rgb * 1.45 + gas.rgb * 0.060;
 	if (fine)
 	{
 		vec3 s = space_stars(dir, 0.5 * wide);

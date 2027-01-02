@@ -188,6 +188,63 @@ namespace
 
 namespace srmeasure
 {
+    namespace
+    {
+        // The card Windows itself uses, for the computers where Vulkan shows none. Nothing for the picture Windows makes without a driver.
+        std::string windowsCard(unsigned &maker)
+        {
+            std::string found;
+            const HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
+            const auto create = dxgi ? reinterpret_cast<HRESULT(WINAPI *)(REFIID, void **)>(GetProcAddress(dxgi, "CreateDXGIFactory1")) : nullptr;
+            static const GUID kFactory1 = {0x770aae78, 0xf26f, 0x4dba, {0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}};
+            IDXGIFactory1 *factory = nullptr;
+            if (!create || FAILED(create(kFactory1, reinterpret_cast<void **>(&factory))))
+                return found;
+            IDXGIAdapter1 *adapter = nullptr;
+            SIZE_T most = 0;
+            for (UINT i = 0; factory->EnumAdapters1(i, &adapter) == S_OK; ++i)
+            {
+                DXGI_ADAPTER_DESC1 d = {};
+                adapter->GetDesc1(&d);
+                adapter->Release();
+                if ((d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || d.VendorId == 0x1414u || (!found.empty() && d.DedicatedVideoMemory <= most))
+                    continue;
+                char named[256] = {};
+                WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, named, 255, nullptr, nullptr);
+                found = named;
+                maker = d.VendorId;
+                most = d.DedicatedVideoMemory;
+            }
+            factory->Release();
+            return found;
+        }
+    }
+
+    int card()
+    {
+        wchar_t self[1024] = {};
+        GetModuleFileNameW(nullptr, self, 1024);
+        const std::filesystem::path home = std::filesystem::path(self).parent_path();
+        const HMODULE library = LoadLibraryW((home / L"srgpu.dll").c_str());
+        const auto start = library ? reinterpret_cast<decltype(&srgpu_start)>(GetProcAddress(library, "srgpu_start")) : nullptr;
+        SrGpuOptions o = {};
+        o.structSize = sizeof(o);
+        o.superSampling = o.highResolution = 1u;
+        o.log = listen;
+        const bool serves = start && start(&o) != 0;
+        unsigned maker = 0;
+        const std::string name = windowsCard(maker);
+        std::error_code error;
+        std::filesystem::create_directories(home / L"cache", error);
+        std::FILE *file = _wfopen((home / L"cache" / L"placa.txt").c_str(), L"wb");
+        if (!file)
+            return 3;
+        std::fprintf(file, "serve=%d\nplaca=%s\nfabricante=%s\npronto=1\n", serves ? 1 : 0, serves && !g_card.empty() ? g_card.c_str() : name.c_str(),
+                     maker == 0x8086u ? "Intel" : maker == 0x10DEu ? "NVIDIA" : maker == 0x1002u ? "AMD" : "");
+        std::fclose(file);
+        return serves ? 0 : 4;
+    }
+
     int run()
     {
         wchar_t self[1024] = {};
@@ -236,7 +293,9 @@ namespace srmeasure
         o.log = listen;
         if (!start || !gif || !vsync || !configure || !start(&o))
         {
-            std::fprintf(file, "erro=placa\npronto=1\n");
+            unsigned maker = 0;
+            const std::string named = windowsCard(maker);
+            std::fprintf(file, "placa=%s\nfabricante=%s\nerro=placa\npronto=1\n", named.c_str(), maker == 0x8086u ? "Intel" : "");
             std::fclose(file);
             return 4;
         }

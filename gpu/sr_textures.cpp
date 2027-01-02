@@ -703,6 +703,7 @@ void SrTextures::addFolder(const std::wstring &given)
     const size_t before = m_entries.size();
     const bool look = folder.find(L"\\moderno\\") != std::wstring::npos;
     m_look = m_look || look;
+    const bool space = folder.find(L"\\moderno\\espaco") != std::wstring::npos;
     std::error_code error;
     for (std::filesystem::recursive_directory_iterator it(folder, std::filesystem::directory_options::skip_permission_denied, error), end; !error && it != end; it.increment(error))
     {
@@ -745,7 +746,7 @@ void SrTextures::addFolder(const std::wstring &given)
         {
             entry.path = it->path().wstring();
             entry.folder = before;
-            entry.look = look;
+            entry.look = look, entry.space = space;
         }
     }
     for (auto &item : m_living)
@@ -1728,7 +1729,7 @@ void SrTextures::reflect(Vulkan::CommandBuffer &cmd, const Vulkan::Image &screen
 
 Vulkan::ImageHandle SrTextures::shadow(int place)
 {
-    if (place < 1 || place > 4 || m_shadows[place].path.empty())
+    if (place < 1 || place > 4 || m_small || m_shadows[place].path.empty()) // up to 124 MB each: not on a weak computer
         return {};
     ask(m_shadows[place]);
     return m_shadows[place].state == State::Loaded ? m_shadows[place].texture : Vulkan::ImageHandle{};
@@ -1803,6 +1804,53 @@ void SrTextures::live(Vulkan::CommandBuffer &cmd)
     }
 }
 
+static void dropLargest(SrTextureImage &image, uint32_t most, uint32_t times)
+{
+    size_t gone = 0;
+    while (gone < times && gone + 1 < image.levels.size() && std::max(image.levels[gone].width, image.levels[gone].height) > most)
+        ++gone;
+    if (!gone)
+        return;
+    image.levels.erase(image.levels.begin(), image.levels.begin() + ptrdiff_t(gone));
+    std::vector<uint8_t> kept;
+    for (auto &level : image.levels)
+    {
+        const size_t at = (kept.size() + 15u) & ~size_t(15u);
+        kept.resize(at + level.bytes);
+        std::memcpy(kept.data() + at, image.data.data() + level.offset, level.bytes);
+        level.offset = at;
+    }
+    image.data = std::move(kept);
+}
+
+void SrTextures::setSmall(bool few)
+{
+    if (m_small.exchange(few) == few)
+        return;
+    const auto again = [&](Entry &one) { // it comes again in the other size
+        if (one.state != State::Loaded)
+            return;
+        m_memory -= one.memory;
+        one.texture = {};
+        one.state = State::Known;
+        one.missed = 0.0;
+        one.memory = 0;
+    };
+    for (auto &item : m_entries)
+        if (!item.second.look || item.second.space || item.second.living)
+            again(item.second);
+    for (auto &item : m_living)
+    {
+        m_memory -= item.second.memory;
+        item.second.image = {};
+        item.second.memory = 0;
+        item.second.at = -1;
+        for (Entry &one : item.second.more)
+            again(one);
+    }
+    ++m_generation;
+}
+
 void SrTextures::loadLoop()
 {
     for (;;)
@@ -1820,7 +1868,12 @@ void SrTextures::loadLoop()
         if (!entry->source.empty())
             image.ready = packCar(entry->source, entry->side, image);
         else if ((image.ready = srLoadTexture(entry->path, image)))
+        {
             addSmaller(image);
+            const bool large = entry->space || entry->living; // over a whole track, or the crowd: not under a quarter of theirs
+            if (m_small && (!entry->look || large)) // those of the menus and the panel are read, not driven by: as they are
+                dropLargest(image, large ? 1024u : 512u, large ? 2u : 15u);
+        }
         std::lock_guard<std::mutex> lock(m_lock);
         entry->image = std::move(image);
         m_arrived.push_back(entry);

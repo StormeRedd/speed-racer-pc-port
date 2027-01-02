@@ -55,7 +55,7 @@ namespace
     {
         uint32_t car = 0u;
         V going, struck;
-        float brake = 0.0f, pull = 0.0f, side = 0.0f, grip = 0.0f, set = 0.0f, rest = 1.0f, dizzy = 0.0f, hand = 0.0f, caught = 0.0f, asked = 0.0f, steered = 0.0f;
+        float brake = 0.0f, pull = 0.0f, side = 0.0f, grip = 0.0f, set = 0.0f, rest = 1.0f, dizzy = 0.0f, hand = 0.0f, pressed = 0.0f, caught = 0.0f, asked = 0.0f, steered = 0.0f;
         uint32_t blast = 0u;
         float hit = 0.0f; V before; // tests: what became of a car that was struck by a move
         bool fresh = true;
@@ -407,8 +407,8 @@ void srDriven(uint8_t *rdram, float dt, uint32_t at)
         floor += ram.byte(at + WHEELS + k) != 0u;
     const float held = static_cast<float>(floor) * 0.25f;
 
-    // The hand brake. The game reads its button and keeps it in the car, but in the game that was sold nothing used it: it only turned the camera to the back (that is on the
-    // left stick now). It holds the wheels at the back: they let go of the road, the car comes round faster than the steering wheel alone would take it and hangs at some forty degrees,
+    // The hand brake. The game reads its button and keeps it in the car, but in the game that was sold nothing used it: it only turned the camera to the back (the
+    // triangle, as on the PS2; the brake itself is on the left stick, pressed in: a short press by mistake while steering does nothing). It holds the wheels at the back: they let go of the road, the car comes round faster than the steering wheel alone would take it and hangs at some forty degrees,
     // and it loses some speed. Let go of it, and the tyres bite again: the car goes where its nose points.
     static const char *const handTest = std::getenv("SR_HANDTEST"); // tests: "second,steering,for so long,how,second,...": the own car; how: 1 hand brake, 2 the pedal let go and pressed again, 3 only steering
     if (handTest && own)
@@ -418,7 +418,8 @@ void srDriven(uint8_t *rdram, float dt, uint32_t at)
         if (on) { ram.put(car + 0x44Cu, on == 1 ? 1.0f : 0.0f); ram.put(car + 0x444u, turn); ram.put(car + PEDAL, on == 2 && done < 0.25f ? 0.0f : 1.0f); }
         if (int(since * 10.0f) != int(was * 10.0f)) std::fprintf(stderr, "[hand] %.1f hand %.0f steer %.2f along %.1f across %.1f turning %.2f slide %d drift %d %.2f floor %d up %.2f\n", since, ram.real(car + 0x44Cu), ram.real(car + 0x444u), along, across, dot(ram.vec(body + TURNING), up), ram.byte(at + 0x48Eu), ram.byte(at + 0x48Fu), ram.real(at + 0x31Cu), floor, up.y);
     }
-    c.hand = towards(c.hand, own && ram.word(car + 0x1A8u) == 2u && !sronline::theirs(car) ? std::clamp(ram.real(car + 0x44Cu), 0.0f, 1.0f) : 0.0f, dt / 0.10f);
+    c.pressed = ram.real(car + 0x44Cu) > 0.1f ? c.pressed + dt : 0.0f;
+    c.hand = towards(c.hand, own && c.pressed > 0.12f && ram.word(car + 0x1A8u) == 2u && !sronline::theirs(car) ? std::clamp(ram.real(car + 0x44Cu), 0.0f, 1.0f) : 0.0f, dt / 0.10f);
     const bool steady = own && floor >= 2 && !c.fresh && ram.byte(at + 0x48Bu) == 0u && ram.byte(at + 0x490u) == 0u && ram.byte(at + 0x4A3u) == 0u; // not in the air, in a move, along a wall or in a spin
     if (own)
     {

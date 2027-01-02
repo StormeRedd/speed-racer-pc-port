@@ -201,14 +201,14 @@ namespace Largada
             BitmapSource b;
             if (!art.TryGetValue(tab, out b))
             {
-                string name = tab == "Video" ? "video" : tab == "Pads" ? "controles" : tab == "Textures" ? "texturas" : tab == "Extras" ? "extras" : "jogo";
+                string name = tab == "Video" || tab == "Weak" ? "video" : tab == "Pads" ? "controles" : tab == "Textures" ? "texturas" : tab == "Extras" ? "extras" : "jogo";
                 art[tab] = b = Picture("fundo-" + name + ".jpg", 1920) ?? cover;
             }
             Image i = Get<Image>("Art");
             if (i.Source == b) return;
             i.Source = b;
             // Empurra a foto para o lado livre da janela, para o painel não cobrir o assunto; a borda esquerda some no escuro.
-            double shift = b == cover ? -58 : tab == "Pads" ? 420 : tab == "Video" ? 330 : tab == "Extras" ? 400 : tab == "Textures" ? 110 : -58;
+            double shift = b == cover ? -58 : tab == "Pads" ? 420 : tab == "Video" || tab == "Weak" ? 330 : tab == "Extras" ? 400 : tab == "Textures" ? 110 : -58;
             Canvas.SetLeft(i, shift);
             i.OpacityMask = shift > 0 ? new LinearGradientBrush(Colors.Transparent, Colors.Black, new Point(0, 0), new Point(0.35, 0)) : null;
             if (SystemParameters.ClientAreaAnimation)
@@ -256,11 +256,12 @@ namespace Largada
             ShowArt();
             Get<Image>("Cover").Visibility = Vis(name == "Game");
             Get<Border>("NewVersion").Visibility = Vis(name == "Game" && (newer || newTextures));
+            CheckCard(); ShowCard();
             Get<StackPanel>("PageGame").Visibility = Vis(name == "Game");
-            Get<DockPanel>("PageOptions").Visibility = Vis(name == "Video" || name == "Sound" || name == "Extras");
+            Get<DockPanel>("PageOptions").Visibility = Vis(name == "Video" || name == "Sound" || name == "Extras" || name == "Weak");
             Get<DockPanel>("PagePads").Visibility = Vis(name == "Pads");
             Get<DockPanel>("PageTextures").Visibility = Vis(name == "Textures");
-            if (name == "Video" || name == "Sound" || name == "Extras") ShowOptions();
+            if (name == "Video" || name == "Sound" || name == "Extras" || name == "Weak") ShowOptions();
             if (name == "Textures") ShowTextures();
             if (name == "Pads")
             {
@@ -294,7 +295,7 @@ namespace Largada
         bool syncing;
         Action<string> afterPreset;
 
-        static string SectionName(string section) { return section == "Video" ? "Vídeo" : section == "Sound" ? "Som" : section == "Pads" ? "Controles" : section == "Textures" ? "Texturas" : section == "Extras" ? "Extras" : "Jogo"; }
+        static string SectionName(string section) { return section == "Video" ? "Vídeo" : section == "Sound" ? "Som" : section == "Pads" ? "Controles" : section == "Textures" ? "Texturas" : section == "Extras" ? "Extras" : section == "Weak" ? "PC fraco" : "Jogo"; }
 
         // Cada assunto no seu quadrado: título e as opções dele. "@tela" e "@pronta" não são ajustes do jogo, são daqui.
         static string[][] Cards(string section)
@@ -310,6 +311,7 @@ namespace Largada
                 case "Sound": return new[] {
                     new[] { "Jogo", "Volume", "SomMusica", "SomJogo" },
                     new[] { "Clima", "SomChuva", "SomNeve" } };
+                case "Weak": return new[] { new[] { "Imagem leve", "Leve", "Formato", "Texturas" } };
                 case "Textures": return new[] { new[] { "Texturas", "Texturas", "TexturasNitidas", "Extrair" } };
                 default: return new[] {
                     new[] { "Na tela", "Fps", "Icones" },
@@ -329,6 +331,8 @@ namespace Largada
                 ((Border)own.Children[0]).BorderThickness = new Thickness(0);
                 Card(rows, "Seu PC", own);
             }
+            if (section == "Video" && Array.Find(settings, delegate(Setting s) { return s.Key == "Leve"; }).Value != "0" && Ready)
+                rows.Children.Add(Note(L.T("O modo para PC fraco está ligado. Enquanto isso, a maioria destas opções não muda a imagem.")));
             foreach (string[] card in Cards(section))
             {
                 var inside = new StackPanel();
@@ -1054,7 +1058,9 @@ namespace Largada
         void Play()
         {
             StopAnalysis();
+            StopCardCheck();
             if (pc.Running()) { Say("Footer", L.T("O jogo já está aberto."), Bad); return; }
+            if (Weak != null && !warnedCard) { warnedCard = true; Say("Footer", L.T("Esta placa não roda o jogo direito. Clique em Jogar de novo para abrir assim mesmo."), Warn); return; }
             if (!File.Exists(iso)) { Say("Footer", L.T("A ISO não está mais nesse lugar."), Bad); return; }
             if (!SaveAll(false)) return;
             StopPad(); // solta o controle para o jogo

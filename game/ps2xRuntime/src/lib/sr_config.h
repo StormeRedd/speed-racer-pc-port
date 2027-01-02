@@ -18,7 +18,8 @@ namespace srcfg
         bool followScreen = true; // the monitor goes at the pace of the game while it fills the screen
         bool vsync = true, sharpTextures = true, vibration = true;
         uint32_t speed = 100;              // the feeling of speed (wind and blur at the edges), per cent; 0: none
-        uint32_t rate = 120;               // pictures per second in a race, 60 or 120; menus always have 60
+        uint32_t rate = 120;               // pictures per second in a race, 60 or 120 (30 only with "lean"); menus always have 60
+        uint32_t lean = 0;                 // the mode for a weak computer: 60 or 30 pictures a second of the lightest kind, over what was chosen, which stays in the file; 0: off
         uint32_t lens = 100;               // water and snow on the lens of the camera, per cent; 0: none
         uint32_t reflect = 100;            // scenery in the cars' paint, per cent; 0: the game's own still picture
         uint32_t detail = 100;             // clear paint and shade under the cars (50), and what the track has as well (100); 0: as the game draws it

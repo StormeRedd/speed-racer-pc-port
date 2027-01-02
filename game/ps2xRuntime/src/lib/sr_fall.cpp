@@ -7,6 +7,7 @@
 #include "sr_fall.h"
 #include "sr_config.h"
 #include "sr_online.h"
+#include "sr_mods.h"
 #include "gs/sr_gpu.h"
 #include <algorithm>
 #include <atomic>
@@ -28,6 +29,7 @@ namespace
     unsigned g_off = 0u;
     unsigned g_guess = 0u;   // of these nobody knows whether they were to blame: after a good opening they are tried again, once
     unsigned g_tried = 0u;   // these have been tried again; when it falls once more they stay out
+    unsigned g_sure = 0u;    // these were named by the fall itself, or it went on falling without everything else
     int g_times = 0;
     ULONGLONG g_since = 0u;
     wchar_t g_file[1024] = {};
@@ -52,10 +54,11 @@ namespace
     }
 
     int g_good = 0, g_wait = 4; // how often it opened well without the parts left out, and after how many times they are tried again
+    char g_version[24] = "?"; // of the game, as it was sent out
     void write(const char *state, const char *why)
     {
         char text[760];
-        const int n = std::snprintf(text, sizeof(text), "esquema=%d\r\ndesligado=%u\r\nsuspeita=%u\r\ntentado=%u\r\nbons=%d\r\nespera=%d\r\nestado=%s\r\nvezes=%d\r\ncedo=%d\r\nmotivo=%s\r\n", kScheme, g_off, g_guess, g_tried, g_good, g_wait, state, g_times, g_early.load() ? 1 : 0, why);
+        const int n = std::snprintf(text, sizeof(text), "versao=%s\r\nesquema=%d\r\ndesligado=%u\r\nsuspeita=%u\r\ntentado=%u\r\ncerteza=%u\r\nbons=%d\r\nespera=%d\r\nestado=%s\r\nvezes=%d\r\ncedo=%d\r\nmotivo=%s\r\n", g_version, kScheme, g_off, g_guess, g_tried, g_sure, g_good, g_wait, state, g_times, g_early.load() ? 1 : 0, why);
         const HANDLE f = CreateFileW(g_file, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (f == INVALID_HANDLE_VALUE)
             return;
@@ -233,8 +236,10 @@ namespace
             part = has(w, "wshade") || has(w, "wspace") || has(w, "wread") || has(w, "wwrite") || has(w, "drops") ? unsigned(srfall::Weather) : unsigned(srfall::Prepare);
         else if (has(w, "atio6axx") || has(w, "atig6pxx") || has(w, "atioglxx") || has(w, "opengl32") || has(w, "nvoglv64") || has(w, "icd64"))
             part = srfall::Share;
+        g_sure |= part & srfall::Weather;
         if (early && (part == 0u || (g_off & part) == part))
         {
+            if ((g_off & 15u) == 15u) g_sure |= srfall::Weather;
             // One step after the other. The weather is the last of all: without it one drives in another race than the others.
             const unsigned guess = (g_off & 3u) != 3u ? 3u : (g_off & 7u) != 7u ? 7u : 15u;
             g_guess |= guess & ~(g_off | part | g_tried); // (without the first two nobody sees a difference, but a seventh of the pictures is gone)
@@ -246,7 +251,13 @@ namespace
 
 namespace srfall
 {
-    bool without(Part part) { return (g_off & part) != 0u; }
+    bool without(Part part)
+    {
+        // In space the same program draws the sky and the light of the place: without it one drove before a black nothing. There it stays, unless it is surely what the driver falls with.
+        if (part == Weather && !(g_sure & Weather))
+            if (const int track = srmods::track(); track >= 7 && track <= 10) return false;
+        return (g_off & part) != 0u;
+    }
 
     void again() { if (g_on) SetUnhandledExceptionFilter(fell); }
 
@@ -271,6 +282,25 @@ namespace srfall
                     last[line.substr(0, equal)] = line.substr(equal + 1u);
                 }
         }
+        std::string version = "?";
+        {
+            std::ifstream f(srcfg::beside(L"atualizar.txt"));
+            for (std::string line; std::getline(f, line);)
+                if (line.rfind("Versao = ", 0) == 0)
+                    version = line.substr(9, line.find('\r') == std::string::npos ? std::string::npos : line.find('\r') - 9);
+        }
+        std::snprintf(g_version, sizeof(g_version), "%s", version.c_str());
+        // Another version: what the one before found out about this computer may be just what was mended. A part that had been switched off after a fall, and a quality chosen
+        // for slower drawing, would otherwise stay and hide the correction.
+        const bool other = last["versao"] != version && !last["esquema"].empty();
+        if (other)
+        {
+            std::fprintf(stderr, "[safe] another version than the last time (%s, now %s): everything is tried again\n", last["versao"].empty() ? "older" : last["versao"].c_str(), version.c_str());
+            last["esquema"].clear();
+            // Only what can be found out again: nobody's settings, saves or photo are in there.
+            for (const wchar_t *const old : {L"cache/nitidez.txt", L"cache/placa.bin", L"cache/placa.txt", L"cache/analise.txt"})
+                std::filesystem::remove(srcfg::beside(old), error);
+        }
         if (std::atoi(last["esquema"].c_str()) == 1) // of the versions before: the textures and the weather were given up too soon, and for good
             g_guess = g_off = static_cast<unsigned>(std::atoi(last["desligado"].c_str())) & 3u;
         if (std::atoi(last["esquema"].c_str()) == kScheme)
@@ -278,6 +308,7 @@ namespace srfall
             g_off = static_cast<unsigned>(std::atoi(last["desligado"].c_str())) & 15u;
             g_guess = static_cast<unsigned>(std::atoi(last["suspeita"].c_str())) & g_off;
             g_tried = static_cast<unsigned>(std::atoi(last["tentado"].c_str())) & 15u;
+            g_sure = static_cast<unsigned>(std::atoi(last["certeza"].c_str())) & g_off;
             const std::string &state = last["estado"];
             g_good = std::max(0, std::atoi(last["bons"].c_str())); g_wait = std::clamp(std::atoi(last["espera"].c_str()), 4, 64);
             const unsigned before = g_off;
@@ -291,7 +322,7 @@ namespace srfall
                 g_times = 0;
                 if (g_guess) { g_off &= ~g_guess; g_tried |= g_guess; g_guess = 0u; std::fprintf(stderr, "[safe] it opened well: what was only suspected is tried again\n"); }
                 // Nothing is given up for good: a game that somebody stopped twice while it was opening stayed without its weather and its new textures forever. A computer that really falls with them is asked ever less often.
-                else if (g_off && ++g_good >= g_wait) { std::fprintf(stderr, "[safe] it opened well %d times: everything is tried again\n", g_good); g_off = 0u; g_good = 0; g_wait = std::min(g_wait * 2, 64); }
+                else if (g_off && ++g_good >= g_wait) { std::fprintf(stderr, "[safe] it opened well %d times: everything is tried again\n", g_good); g_off = g_sure = 0u; g_good = 0; g_wait = std::min(g_wait * 2, 64); }
             }
             if (g_off & ~before) g_good = 0;
         }
@@ -309,13 +340,6 @@ namespace srfall
             cpu[--n] = 0;
         MEMORYSTATUSEX memory = {sizeof(memory)};
         GlobalMemoryStatusEx(&memory);
-        std::string version = "?";
-        {
-            std::ifstream f(srcfg::beside(L"atualizar.txt"));
-            for (std::string line; std::getline(f, line);)
-                if (line.rfind("Versao = ", 0) == 0)
-                    version = line.substr(9, line.find('\r') == std::string::npos ? std::string::npos : line.find('\r') - 9);
-        }
         std::fprintf(stderr, "[pc] version %s, %s, %llu MB\n", version.c_str(), cpu, static_cast<unsigned long long>(memory.ullTotalPhys >> 20));
         if (!last["motivo"].empty())
             std::fprintf(stderr, "[safe] the last time it fell: %s\n", last["motivo"].c_str());
@@ -325,7 +349,7 @@ namespace srfall
             _wputenv_s(L"SR_NOSHARE", L"1");
         if (g_off & Prepare)
             _wputenv_s(L"PGS_SKIP_COMPILATION_TASKS", L"1");
-        if (g_off & Weather)
+        if (g_off & g_sure & Weather)
             _wputenv_s(L"SR_NOWEATHER", L"1");
         std::thread(watch).detach();
     }

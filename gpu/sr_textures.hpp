@@ -41,6 +41,8 @@ public:
     ~SrTextures() override;
     void open(const std::wstring &folder, const std::wstring &dump, bool use); // drawing thread
     void setUse(bool use);
+    // For a weak computer, which draws as few dots as the console did: of each new picture only the smaller sizes, a small part of the memory.
+    void setSmall(bool few); // drawing thread
     // The pictures of the buttons, one folder for each kind of controller. They come before those of every pack and
     // change while the game runs: the ones before stay until the new ones are here. Empty: none.
     void setButtons(const std::wstring &folder);
@@ -73,6 +75,7 @@ private:
     {
         std::wstring path;
         size_t folder = 0;              // which folder gave it
+        bool space = false;             // of the tracks in space
         bool look = false;              // of the modern look (panel, letters): it stays when the packs are switched off
         State state = State::Known;
         SrTextureImage image;           // between the disk and the card
@@ -159,6 +162,7 @@ private:
     std::wstring m_dump;
     bool m_use = false, m_look = false; // the packs are on; there are pictures of the modern look
     uint32_t m_generation = 0;
+    std::atomic<bool> m_small{false};
     uint64_t m_frame = 0, m_memory = 0, m_most = 0, m_top = 0; // m_top: the most it may ever keep
     bool m_pressed = false; // the card is full
 

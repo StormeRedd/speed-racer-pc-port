@@ -358,6 +358,8 @@ namespace Largada
                 new Setting(v, "Nuvem de poeira que cega", "Uma nuvem passa pela pista e esconde o caminho por alguns segundos. Deixa a corrida mais difícil.", "Video", "NuvemPoeira", "false"),
                 new Setting(v, "V-Sync", "Sincroniza com o monitor e evita cortes na imagem.", "Video", "VSync", "true"),
                 new Setting(v, "Monitor no ritmo do jogo", "Em tela cheia ou janela sem borda, o monitor fica em 120 Hz (ou no dobro) enquanto você joga, e o movimento fica liso. Volta sozinho ao sair.", "Video", "Monitor", "true"),
+                new Setting("Weak", "Modo para PC fraco", "A imagem fica a mais leve possível: resolução do PS2, sem reflexos, luzes e detalhes extras. A corrida anda na mesma velocidade, e no online você corre com todo mundo. Ao desligar, seus ajustes de Vídeo voltam.", "Video", "Leve", "0",
+                    "Desligado", "0", "60 FPS · recomendado", "60", "30 FPS · para os mais fracos", "30"),
                 new Setting(x, "Desbloquear tudo", "Libera todos os pilotos, carros, pistas, classes e campeonatos. Desligou, volta como estava. Vale ao abrir o jogo.", "Jogo", "Desbloquear", "false"),
                 new Setting(x, "Física dos carros", "Melhorada: responde mais rápido, segura melhor nas curvas e balança menos. A velocidade máxima é a mesma. Vale ao abrir o jogo.", "Jogo", "Fisica", "original",
                     "Original do jogo", "original", "Melhorada", "melhorada"),

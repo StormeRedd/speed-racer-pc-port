@@ -32,17 +32,18 @@ The program is the game's own code converted for PC; everything else comes from 
 | In the download | Not in the download yet |
 |---|---|
 | The six tracks of your disc | The four Grand Prix Space tracks |
-| 60 or 120 FPS, high resolution, ultrawide | New menus (it uses the original ones) |
+| 60 or 120 FPS, high resolution, ultrawide, low-end PC mode | New menus (it uses the original ones) |
 | Rain, snow, night and fog | Online play |
 | Improved handling and new sounds | V2 cars and car painting |
 | Single player and split screen | HD textures |
 
 ## ✨ Features
 
-### 🪐 Grand Prix Space (new in 3.2)
+### 🪐 Grand Prix Space
 - **Four new tracks in space**, each on a world of its own, and each can be raced in reverse too: **Asteroid Belt** (short), **Ice Planet** (medium), **Temple of the Sun** (long) and **Black Hole** (the longest)
 - **Each planet has its own storm**: sand, ice, fire and stretched light; it can be turned off when creating a room
 - Jumps from one piece of road to another, where you **control the car in the air**
+- **New in 3.3:** Black Hole and Temple of the Sun are brighter, so the road in the shade is easier to see
 - They work alone, on split screen and online
 
 ![Grand Prix Space](docs/space-tracks.jpg)
@@ -51,7 +52,8 @@ The program is the game's own code converted for PC; everything else comes from 
 - Up to **120 FPS** (60 or 120), ultrawide included
 - High internal resolution, drawn by the graphics card (Vulkan 1.3)
 - Support for **HD texture packs**, on or off at any time
-- **New in 3.2:** with automatic quality, the game adapts to each graphics card and processor
+- **New in 3.3:** a **low-end PC mode**, in the launcher and in F1, with 60 or 30 FPS, a lighter picture and smaller textures; the race runs at the same speed
+- With automatic quality, the game adapts to each graphics card and processor
 - New boost flames, speed barrier effects, reflections and lights
 - Full screen, borderless window or window
 
@@ -62,14 +64,15 @@ The program is the game's own code converted for PC; everything else comes from 
 ### 🌧️ Weather
 - **Rain, thunderstorms, snow, fog, night, clouds and sun**, chosen by you or drawn for each race
 - Wet tracks, spray, and drops or flakes on the camera
-- **New in 3.1.1:** clouds with volume and distant rain, fog in banks, and drops that gather on a parked car and leave with the wind, at the same speed as before
-- **New in 3.2:** more realistic snow, and no more rain or snow in closed places
+- Clouds with volume and distant rain, fog in banks, and drops that gather on a parked car and leave with the wind, at the same speed as before
+- Realistic snow, and no rain or snow in closed places
 - It can change in the middle of a race
 
 ### 💥 Race
 - Optional **improved handling**: stronger brakes, less grip on a wet track, collisions with more weight
 - The original handling is still there, untouched
-- **New in 3.2:** a real **handbrake** that makes the car slide, and hits and attacks with more physics
+- A real **handbrake** that makes the car slide, and hits and attacks with more physics
+- **New in 3.3:** look behind is back on Triangle (Y on Xbox), as on the PS2; the handbrake is now pressing the left stick in
 - New crash and rain sounds, with a volume bar for each kind of sound
 
 ### 🎮 Menus
@@ -77,7 +80,7 @@ The program is the game's own code converted for PC; everything else comes from 
 - **7 languages**: English, Portuguese, French, Dutch, German, Italian and Spanish
 - Xbox and PlayStation controllers and keyboard, recognized at once, with the right button pictures
 - Settings during the game (F1)
-- A launcher that measures your PC and picks the settings for it
+- A launcher that measures your PC and picks the settings for it, and **(new in 3.3)** tells you when the graphics card cannot run the game
 
 | Rain | Menus |
 |---|---|
@@ -101,7 +104,8 @@ The program is the game's own code converted for PC; everything else comes from 
 - Room list, private rooms, friends, invites, messages and a world ranking
 - Text and **voice chat**, with mute; the owner of the room can remove a player
 - Everybody sees the same weather and each other's paint
-- **New in 3.2:** cars no longer drive into each other, five songs to choose from in the room, and new titles for your name
+- **New in 3.3:** the places are now the same on every screen, also after a car is destroyed; if a connection drops for a moment, they are right again as soon as it is back
+- Cars do not drive into each other, five songs to choose from in the room, and titles for your name
 
 | Customize your car | Online |
 |---|---|

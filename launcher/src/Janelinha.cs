@@ -142,7 +142,7 @@ namespace Largada
         }
 
         // ---- os quadradinhos: um assunto de cada vez
-        static readonly string[] PanelTabs = { "Video", "Sound", "Pads", "Textures", "Extras" };
+        static readonly string[] PanelTabs = { "Video", "Sound", "Pads", "Textures", "Extras", "Weak" };
         string panelTab = "Video"; // volta no último que a pessoa abriu
         string Section { get { return Panel != null ? panelTab : tab; } }
         readonly Dictionary<string, RadioButton> squareOf = new Dictionary<string, RadioButton>();
@@ -156,6 +156,7 @@ namespace Largada
                 case "Video": return "M3,4.5 H21 V16.5 H3 Z M12,16.5 V20 M8,20 H16";
                 case "Sound": return "M3.5,9.3 H7.3 L12.3,5 V19 L7.3,14.7 H3.5 Z M15.8,9 A4.4,4.4 0 0 1 15.8,15 M18.4,6.4 A8,8 0 0 1 18.4,17.6";
                 case "Pads": return "M7.2,6.8 H16.8 A5.2,5.2 0 0 1 22,12 V15 A2.8,2.8 0 0 1 16.9,16.6 L15.6,14.6 H8.4 L7.1,16.6 A2.8,2.8 0 0 1 2,15 V12 A5.2,5.2 0 0 1 7.2,6.8 Z M7.4,9.2 V12.4 M5.8,10.8 H9 M15.4,11.9 H15.5 M17.6,9.8 H17.7";
+                case "Weak": return "M13.5,3 L5,13.6 H11 L10,21 L19,10 H12.6 Z";
                 case "Textures": return "M4,4 H20 V20 H4 Z M4,15 L9,10 L13,14 L15.5,11.5 L20,16 M15.4,7.8 H15.5";
                 default: return "M4,6.5 H12 M16.4,6.5 H20 M14.2,4.3 V8.7 M4,12 H6.4 M10.8,12 H20 M8.6,9.8 V14.2 M4,17.5 H13 M17.4,17.5 H20 M15.2,15.3 V19.7";
             }

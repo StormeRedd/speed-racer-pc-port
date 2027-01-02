@@ -172,6 +172,16 @@ namespace srcfg
             s->first = static_cast<uint32_t>(number("Video/Comeco", 8, 1, 16)); // what "Analise minhas configurações" found this computer can do
             s->samples = first ? static_cast<uint32_t>(std::atoi(first)) : s->first;
         }
+        // The mode for a weak computer. What the person chose before stays in the file and is back when the mode is turned off.
+        if (const int lean = std::atoi(text("Video/Leve", "0").c_str()); lean == 60 || lean == 30)
+        {
+            s->lean = s->rate = static_cast<uint32_t>(lean);
+            s->samples = 1u; s->automatic = false; s->sharpTextures = false;
+            s->smooth = std::min(s->smooth, 1); s->light = s->sharpen = 0;
+            s->reflect = s->detail = 0u;
+            s->speed = std::min(s->speed, 50u); s->rift = std::min(s->rift, 50u); s->impact = std::min(s->impact, 50u); s->lens = std::min(s->lens, 50u);
+            s->starDust = false;
+        }
         const std::string shape = text("Video/Formato", "Tela");
         s->shape = shape == "16:9" ? Shape::Wide : shape == "4:3" ? Shape::Original : shape == "Esticar" ? Shape::Stretch : Shape::Fill;
         s->pad = number("Controle/Indice", 0, 0, 15);

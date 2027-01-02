@@ -456,5 +456,5 @@ void srShow(R5900Context *ctx, PS2Runtime *runtime)
     srweather::picture(g_ram);
     ctx->pc = 0x22F188u;
     static const uint32_t most = std::getenv("SR_RATE") ? static_cast<uint32_t>(std::atoi(std::getenv("SR_RATE"))) : 0u; // tests: how many this computer could make
-    runtime->eeScheduler().swapPaced((most ? most : srcfg::get().rate) / 60u);
+    runtime->eeScheduler().swapPaced((most ? most : srcfg::get().rate) / 60u); // 0: one picture in two fields
 }

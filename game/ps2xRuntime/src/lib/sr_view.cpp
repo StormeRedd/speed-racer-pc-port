@@ -358,6 +358,7 @@ namespace srview
     uint32_t lighter()
     {
         static const char *t = std::getenv("SR_LIGHTER"); if (t) return uint32_t(std::atoi(t)); // tests
+        if (srcfg::get().lean) return 2u; // far scenery in its simplest shapes: the processor makes the list of what is drawn
         return srcfg::get().automatic ? g_lighter.load(std::memory_order_relaxed) : 0u;
     }
     void start()
@@ -497,7 +498,7 @@ namespace srview
         }
         sync(srcfg::get().vsync);
         srcfg::windowSize(GetScreenWidth(), srwin::height(GetScreenHeight()));
-        srwin::follow(s.followScreen ? s.rate : 0u);
+        srwin::follow(s.followScreen ? std::max(s.rate, 60u) : 0u);
         static bool asked = false;
         if (!asked && srgpu::on())
         {
@@ -527,8 +528,8 @@ namespace srview
             g_fine = {};
             g_most = 100u;
         }
-        if (old && old->replaceTextures != s.replaceTextures)
-            srgpu::useTextures(s.replaceTextures);
+        if (old && (old->replaceTextures != s.replaceTextures || (old->lean != 0u) != (s.lean != 0u)))
+            srgpu::useTextures(s.replaceTextures, s.lean != 0u);
         if (old && old->reflect != s.reflect)
             srgpu::reflect(s.reflect);
         if (!old)
