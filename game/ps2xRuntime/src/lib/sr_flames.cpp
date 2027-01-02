@@ -4,6 +4,8 @@
 #include "sr_physics.h"
 #include "sr_view.h"
 #include "../../../../pgs/parallel-gs/gs/sr_weather_data.hpp"
+#include <chrono>
+#include <thread>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -15,9 +17,9 @@ bool srRacing();
 namespace
 {
     uint8_t *g_ram = nullptr;
-    uint32_t word(uint32_t a) { uint32_t v; std::memcpy(&v, g_ram + (a & 0x3FFFFFCu), 4); return v; }
+    uint32_t word(uint32_t a) { uint32_t v; std::memcpy(&v, g_ram + (a & 0x7FFFFFCu), 4); return v; }
     float real(uint32_t a) { const uint32_t w = word(a); float v; std::memcpy(&v, &w, 4); return std::isfinite(v) ? v : 0.0f; }
-    uint8_t byte(uint32_t a) { return g_ram[a & 0x3FFFFFFu]; }
+    uint8_t byte(uint32_t a) { return g_ram[a & 0x7FFFFFFu]; }
 
     struct V { float x = 0.0f, y = 0.0f, z = 0.0f; };
     V operator+(V a, V b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -86,21 +88,25 @@ namespace
             return back(count - 1);
         }
     };
-    Fire g_fires[8];
+    Fire g_fires[12]; // as many as there are cars: with eight places the twelve of a race alone threw each other out, every picture
     float g_now = 0.0f;
     std::atomic<int> g_missed{100}; // pictures without the weather's drawing
 
     void hide(uint32_t node)
     {
-        if (node < 0x100000u || node >= 0x4000000u)
+        if (node < 0x100000u || node >= 0x8000000u)
             return;
-        g_ram[(node + 0xC4u) & 0x3FFFFFFu] |= 1u;
+        g_ram[(node + 0xC4u) & 0x7FFFFFFu] |= 1u;
     }
     bool boosts(uint32_t body)
     {
         const uint32_t kind = word(body + 0x41Cu);
         return (kind != 0u && kind < 4u) || word(body + 0x4E4u) != 0u;
     }
+    // The picture shows a car where its node stands now, and is seen from where the camera stands now: measured, to the millimetre. Until 3.1.2 both were thought to be
+    // one step further; with steady pictures that is the same for all and nobody sees it, with uneven ones everything that is ours trembled around the cars.
+    float lead(const Fire &f) { static const bool old = std::getenv("SR_OLDSTEPS") != nullptr; return old && f.count > 1 ? std::max(f.back(0).time - f.back(1).time, 1e-3f) : 0.0f; }
+
     Fire *of(uint32_t car, bool make)
     {
         Fire *oldest = &g_fires[0];
@@ -150,12 +156,12 @@ namespace srflames
         if (full && own)
         {
             const uint32_t two = 2u;
-            std::memcpy(rdram + ((word(car + 0x1A4u) + 0x58u) & 0x3FFFFFCu), &two, 4);
+            std::memcpy(rdram + ((word(car + 0x1A4u) + 0x58u) & 0x7FFFFFCu), &two, 4);
         }
         static const bool fragile = std::getenv("SR_FRAGILE") != nullptr; // tests: the next blow blows a car up
         if (fragile)
         {
-            const uint32_t health = (word(car + 0x1A4u) + 0x64u) & 0x3FFFFFCu;
+            const uint32_t health = (word(car + 0x1A4u) + 0x64u) & 0x7FFFFFCu;
             const float little = std::min(real(health), 0.002f);
             std::memcpy(rdram + health, &little, 4);
         }
@@ -182,7 +188,7 @@ namespace srflames
         p.going = vec(car + 0x60u);
         p.wheel[0] = middle + (vec(car + 0xDCu) - place);
         p.wheel[1] = middle + (vec(car + 0xE8u) - place);
-        if (f.count > 0 && length(p.at - f.back(0).at) > 8.0f)
+        if (f.count > 0 && length(p.at - f.back(0).at) > 8.0f + 150.0f * std::clamp(p.time - f.back(0).time, 0.0f, 0.1f)) // (a fast car goes more than eight metres between two pictures of a slow computer)
             f.count = 0; // put somewhere else
         if (f.count == 0 || dt > 1e-5f)
         {
@@ -257,12 +263,12 @@ namespace srflames
         for (uint32_t i = 0; i < 4u; ++i)
         {
             const uint32_t node = word(nodes + i * 4u);
-            if (node < 0x100000u || node >= 0x4000000u)
+            if (node < 0x100000u || node >= 0x8000000u)
                 continue;
             if (take)
                 hide(node);
             else
-                g_ram[(node + 0xC4u) & 0x3FFFFFFu] &= 0xFEu;
+                g_ram[(node + 0xC4u) & 0x7FFFFFFu] &= 0xFEu;
         }
         *slot = take ? it : 0u;
         return false; // it still remembers the way, so that the game's own can come back at any time
@@ -273,38 +279,78 @@ namespace srflames
         const Fire *f = of(car, false);
         if (!f || f->count < 2 || g_now - f->seen > 0.05f)
             return false;
-        const V at = f->at(-std::max(f->back(0).time - f->back(1).time, 1e-3f)).middle();
+        const V at = f->at(-lead(*f)).middle();
         out[0] = at.x; out[1] = at.y; out[2] = at.z;
         return true;
     }
 
     // Right behind mine at the start, or after a blow, the camera came to stand inside the car of somebody else: the whole screen was
     // the inside of its paint. Such a car is not drawn until the camera is out of it again.
-    void inside(uint8_t *rdram, const float (&eye)[3], bool one)
+    // With two players on one screen both halves show the same cars: it goes only while the other player does not see it, behind their
+    // back or far away.
+    void inside(uint8_t *rdram, const float (&eyes)[2][3], const float (&dirs)[2][3], uint32_t count)
     {
         g_ram = rdram;
-        static const bool old = std::getenv("SR_OLDINSIDE") != nullptr, tell = std::getenv("SR_TELLINSIDE") != nullptr; // tests
+        static const int slow = std::getenv("SR_TESTSLOW") ? std::atoi(std::getenv("SR_TESTSLOW")) : 0; if (slow) { static uint32_t n = 0; n = n * 1103515245u + 12345u; std::this_thread::sleep_for(std::chrono::milliseconds(slow / 2 + int((n >> 16) % uint32_t(slow + 1)))); } // tests: a computer that makes fewer pictures, unevenly
+        static const bool old = std::getenv("SR_OLDINSIDE") != nullptr, alone = std::getenv("SR_OLDSPLIT") != nullptr, tell = std::getenv("SR_TELLINSIDE") != nullptr; // tests
+        // A car that comes by at 130 m/s is through the camera in two or three pictures, and hidden only from the one after that in which it was
+        // found there: the whole screen was dark for a moment. Where it is going to be in the next pictures counts too.
+        static const bool late = std::getenv("SR_OLDAHEAD") != nullptr; // tests
+        static V eyeWas[2], eyeGoes[2]; static float clockWas = 0.0f, slowest = 0.02f; const float gone = g_now - clockWas;
+        if (gone > 0.0005f) { slowest = std::clamp(std::max(gone, slowest * 0.97f), 0.006f, 0.05f); for (uint32_t k = 0; k < count && k < 2u; ++k) { const V e{eyes[k][0], eyes[k][1], eyes[k][2]}, v = (e - eyeWas[k]) * (1.0f / gone); eyeGoes[k] = gone < 0.2f && length(v) < 260.0f ? v : V{}; eyeWas[k] = e; } clockWas = g_now; }
+        const float ahead = late ? 0.0f : slowest * 3.2f;
+        if (static const float each = std::getenv("SR_TESTPASS") ? float(std::atof(std::getenv("SR_TESTPASS"))) : 0.0f; each > 0.0f && g_now > 5.0f) // tests: every so many seconds one of the others goes right through the camera, much faster than it
+        {
+            static float next = 0.0f; static size_t who = 0;
+            if (g_now > next)
+            {
+                next = g_now + each; const V look = unit(V{dirs[0][0], dirs[0][1], dirs[0][2]}), e{eyes[0][0], eyes[0][1], eyes[0][2]};
+                for (size_t i = 0; i < std::size(g_fires); ++i) { Fire &f = g_fires[who++ % std::size(g_fires)]; if (!f.car || f.own || f.count < 2) continue; static const char *const only = std::getenv("SR_TESTPASSCAR"); if (only && (f.car == 0x14ec7a0u) != (*only == '1')) continue; const uint32_t body = word(word(f.car + 0x7Cu) + 0x754u); if (body < 0x100000u || body >= 0x8000000u) continue;
+                    const V at = e - look * 15.0f + V{0.0f, -0.5f, 0.0f}, goes = eyeGoes[0] + look * 110.0f; const auto put = [&](uint32_t a, V v) { std::memcpy(g_ram + (a & 0x7FFFFFCu), &v, 12); }; put(body + 0x98u, at); put(body + 0xE8u, goes); std::fprintf(stderr, "[pass] car %x thrown through the camera at %.2f\n", f.car, g_now); break; }
+            }
+        }
         for (Fire &f : g_fires)
         {
-            if (!f.car || f.own || f.node < 0x100000u || f.node >= 0x4000000u) continue;
+            if (!f.car || f.own || f.node < 0x100000u || f.node >= 0x8000000u) continue;
             bool in = false;
-            if (one && !old && f.count >= 2 && g_now - f.seen < 0.1f)
+            if ((count == 1u || (count == 2u && !alone)) && !old && f.count >= 1 && g_now - f.seen < 0.1f)
             {
-                const Pose p = f.at(-std::max(f.back(0).time - f.back(1).time, 1e-3f));
-                const V rel = V{eye[0], eye[1], eye[2]} - p.middle(); const float more = f.away ? 0.35f : 0.0f;
-                in = std::fabs(dot(rel, unit(p.x))) < 1.75f + more && std::fabs(dot(rel, unit(p.z))) < 3.1f + more && std::fabs(dot(rel, unit(p.y)) - 0.60f) < 1.80f + more; // (what is nearer than the glass of the camera is seen from inside too)
+                bool seen = false;
+                const Pose p = f.at(-lead(f));
+                static const float wide = std::getenv("SR_TESTINSIDE") ? static_cast<float>(std::atof(std::getenv("SR_TESTINSIDE"))) : 0.0f; // tests: so many metres round the car count as inside
+                const float more = (f.away ? 0.35f : 0.0f) + wide;
+                for (uint32_t k = 0; k < count; ++k)
+                {
+                const V rel = V{eyes[k][0], eyes[k][1], eyes[k][2]} - p.middle();
+                const V ax = unit(p.x), ay = unit(p.y), az = unit(p.z), meets = k < 2u ? eyeGoes[k] - f.back(0).going : V{}; const int parts = std::clamp(int(length(meets) * ahead) + 1, 1, 24);
+                bool here = false; for (int i = 0; i <= parts && !here; ++i) { const V r = rel + meets * (ahead * float(i) / float(parts)); here = std::fabs(dot(r, ax)) < 1.75f + more && std::fabs(dot(r, az)) < 3.1f + more && std::fabs(dot(r, ay) - 0.60f) < 1.80f + more; } // (what is nearer than the glass of the camera is seen from inside too)
+                in = in || here; seen = seen || (!here && dot(rel, V{dirs[k][0], dirs[k][1], dirs[k][2]}) < 3.0f && length(rel) < (f.away ? 40.0f : 45.0f));
+                }
+                in = in && !seen;
             }
             static double said = 0.0; static int lines = 0;
-            if (const V near8 = f.count ? V{eye[0], eye[1], eye[2]} - f.back(0).at : V{99.0f, 0.0f, 0.0f}; tell && length(near8) < 9.0f && lines < 40 && std::abs(g_now - said) > 0.25) { said = g_now; ++lines; const Pose p = f.at(0.0f); const V rel = V{eye[0], eye[1], eye[2]} - p.middle(); std::fprintf(stderr, "[inside] car %x node %x flags %x one %d count %d now %.3f seen %.2f ago, eye beside %.2f, above %.2f, along %.2f\n", f.car, f.node, word(f.node + 0xC4u), int(one), f.count, g_now, g_now - f.seen, dot(rel, unit(p.x)), dot(rel, unit(p.y)), dot(rel, unit(p.z))); }
+            if (const V near8 = f.count ? V{eyes[0][0], eyes[0][1], eyes[0][2]} - f.back(0).at : V{99.0f, 0.0f, 0.0f}; tell && length(near8) < 9.0f && lines < 40 && std::abs(g_now - said) > 0.25) { said = g_now; ++lines; const Pose p = f.at(0.0f); const V rel = V{eyes[0][0], eyes[0][1], eyes[0][2]} - p.middle(); std::fprintf(stderr, "[inside] car %x node %x flags %x one %d count %d now %.3f seen %.2f ago, eye beside %.2f, above %.2f, along %.2f\n", f.car, f.node, word(f.node + 0xC4u), int(count == 1u), f.count, g_now, g_now - f.seen, dot(rel, unit(p.x)), dot(rel, unit(p.y)), dot(rel, unit(p.z))); }
+            if (static const bool near9 = std::getenv("SR_TELLNEAR") != nullptr; near9 && f.count >= 2 && g_now - f.seen < 0.1f) // tests: who is round the camera, every picture, and whether that one was drawn
+            {
+                const Pose p = f.at(0.0f); const V r = V{eyes[0][0], eyes[0][1], eyes[0][2]} - p.middle(); const float a = dot(r, unit(p.x)), b = dot(r, unit(p.y)), c = dot(r, unit(p.z));
+                if (std::fabs(a) < 4.0f && std::fabs(b) < 3.5f && std::fabs(c) < 7.0f) std::fprintf(stderr, "[near] %.3f car %x beside %.2f above %.2f along %.2f, meets at %.0f, was %s, now %s\n", g_now, f.car, a, b, c, length(eyeGoes[0] - f.back(0).going), f.away ? "hidden" : "SHOWN", in ? "hidden" : "shown");
+                if (std::fabs(a) < 4.0f && std::fabs(b) < 3.5f && std::fabs(c) < 7.0f) { const uint32_t body = word(word(f.car + 0x7Cu) + 0x754u), root9 = word(f.car + 0xACu); const V m = p.middle(), pl = vec(f.car + 0x88u), bo = body >= 0x100000u && body < 0x8000000u ? vec(body + 0x98u) : V{}, rt = root9 >= 0x100000u && root9 < 0x8000000u ? vec(root9 + 0xA0u) : V{}, nd = vec(f.node + 0xA0u);
+                    std::fprintf(stderr, "[where] eye %.1f %.1f %.1f; drawn %.1f %.1f %.1f; place %.1f %.1f %.1f; body %.1f %.1f %.1f; node %x %.1f %.1f %.1f; root %x %.1f %.1f %.1f flags %x\n", eyes[0][0], eyes[0][1], eyes[0][2], m.x, m.y, m.z, pl.x, pl.y, pl.z, bo.x, bo.y, bo.z, f.node, nd.x, nd.y, nd.z, root9, rt.x, rt.y, rt.z, word(root9 + 0xC4u)); }
+            }
+            if (static const bool parts9 = std::getenv("SR_TELLPARTS") != nullptr; parts9 && f.car == 0x14ec7a0u && f.count && length(V{eyes[0][0], eyes[0][1], eyes[0][2]} - f.back(0).at) < 8.0f) // tests: everything of the scene that stands round the camera
+            {
+                static int turn9 = 0; if (turn9++ % 3 == 0) { const V e{eyes[0][0], eyes[0][1], eyes[0][2]}; const uint32_t kinds[2] = {word(f.node), word(word(f.car + 0xACu))}; std::fprintf(stderr, "[parts] %.3f kinds %x %x\n", g_now, kinds[0], kinds[1]);
+                    for (uint32_t a = 0x1000000u; a < 0x1F00000u; a += 16u) if (const uint32_t w = word(a); w == kinds[0] || w == kinds[1]) { const V at = vec(a + 0xA0u); const float gap = length(at - e); if (gap < 3.6f) std::fprintf(stderr, "[parts]   %x kind %x flags %x gap %.2f parent %x %x %x %x\n", a, w, word(a + 0xC4u), gap, word(a + 4u), word(a + 8u), word(a + 12u), word(a + 16u)); } }
+            }
             const uint32_t root = word(f.car + 0xACu); // the whole car: what the game itself looks its pieces up in when one breaks
             if (in) hide(root);
-            else if (f.away && root >= 0x100000u && root < 0x4000000u) g_ram[(root + 0xC4u) & 0x3FFFFFFu] &= 0xFEu;
+            else if (f.away && root >= 0x100000u && root < 0x8000000u) g_ram[(root + 0xC4u) & 0x7FFFFFFu] &= 0xFEu;
             if (tell && in && !f.away)
             {
                 std::fprintf(stderr, "[inside] root %x kind %x flags %x, node %x kind %x; names %s %s %s\n", root, word(root), word(root + 0xC4u), f.node, word(f.node), reinterpret_cast<const char *>(g_ram + 0x5BFD32u), reinterpret_cast<const char *>(g_ram + 0x5BFD3Cu), reinterpret_cast<const char *>(g_ram + 0x5BFD46u));
                 for (uint32_t k = 0; k < 0x120u; k += 32u) { std::fprintf(stderr, "[inside]  +%03x", k); for (uint32_t j = 0; j < 32u; j += 4u) std::fprintf(stderr, " %08x", word(root + k + j)); std::fprintf(stderr, "\n"); }
             }
-            if (tell && in != f.away) std::fprintf(stderr, in ? "[inside] the camera is in a car: hidden\n" : "[inside] out of it: shown\n");
+            if (tell && in != f.away) std::fprintf(stderr, in ? "[inside] the camera is in a car: hidden, %.1f and %.1f m away\n" : "[inside] out of it: shown, %.1f and %.1f m away\n", length(V{eyes[0][0], eyes[0][1], eyes[0][2]} - f.back(0).at), length(V{eyes[1][0], eyes[1][1], eyes[1][2]} - f.back(0).at));
             f.away = in;
         }
     }
@@ -324,14 +370,14 @@ namespace srflames
                 const float near = std::abs(std::abs(f.nozzle[0].x) - l.nozzle[0]) / 0.02f + std::abs(f.nozzle[0].z - l.nozzle[2]) / 0.05f + (l.car ? std::abs(f.nozzle[0].y - l.nozzle[1]) / 0.03f : 0.0f);
                 if (near < best) best = near, look = &l;
             }
-            if (look) for (uint32_t i = 0; i < d.place2[3] && i < 8u; ++i) if (cars[i] == f.car) { d.fires[3] |= 1u << i; for (int k = 0; k < 3; ++k) d.dome[i][k] = look->glass[k], d.domeSize[i][k] = look->size[k]; d.dome[i][3] = look->glass[3];
+            if (look) for (uint32_t i = 0; i < d.place2[3] && i < 12u; ++i) if (cars[i] == f.car) { d.fires[3] |= 1u << i; for (int k = 0; k < 3; ++k) d.dome[i][k] = look->glass[k], d.domeSize[i][k] = look->size[k]; d.dome[i][3] = look->glass[3];
                 static const float reach[25][2] = {{1.44f, 1.40f}, {1.53f, 1.61f}, {1.44f, 1.73f}, {1.30f, 1.54f}, {1.31f, 1.40f}, {1.39f, 1.41f}, {1.39f, 1.40f}, {1.55f, 1.45f}, {1.60f, 1.44f}, {1.53f, 1.68f}, {1.42f, 1.75f}, {1.27f, 1.40f}, {1.28f, 1.51f}, {1.91f, 2.09f}, {1.48f, 1.73f}, {1.35f, 1.97f}, {1.32f, 1.40f}, {1.41f, 1.41f}, {1.39f, 1.60f}, {1.44f, 1.84f}, {1.75f, 1.76f}, {1.37f, 1.54f}, {1.53f, 1.61f}, {1.50f, 1.71f}, {1.62f, 1.89f}}; // half of its width and its height above the middle of the wheels: more than the old cars have
                 if (look->car >= 0 && look->car < 25) d.domeSize[i][3] = std::floor(reach[look->car][0] * 100.0f + 0.5f) + reach[look->car][1] * 0.1f;
                 if (plain || f.count < 2 || g_now - f.seen > 0.05f || f.away) continue;
                 float own[3] = {kLed[look->car][0], kLed[look->car][1], kLed[look->car][2]}; srgarage::lights(look->car, own);
                 for (int k = 0; k < 3; ++k) d.led[i][k] = own[k] * std::sqrt(own[k]); // deeper than the lamp itself
                 d.led[i][3] = (1.0f + 0.30f * f.boost) * f.onGround;
-                const float ahead = std::max(f.back(0).time - f.back(1).time, 1e-3f), life = 0.20f + 0.06f * f.boost, fast = near01((length(f.back(0).going) - 9.0f) / 20.0f);
+                const float ahead = lead(f), life = 0.20f + 0.06f * f.boost, fast = near01((length(f.back(0).going) - 9.0f) / 20.0f);
                 const auto rear = [&](float ago, float low) { const Pose p = f.at(ago); return p.middle() + unit(p.z) * 2.25f - unit(p.y) * low; };
                 const V now = rear(-ahead, 0.12f), half = rear(life * 0.5f - ahead, 0.34f), end = rear(life - ahead, 0.42f); if (length(end - now) < 1.0f) continue;
                 const V *const at[3] = {&now, &half, &end}; const float much[3] = {f.brake * fast, f.boost * fast, 0.60f};
@@ -342,7 +388,7 @@ namespace srflames
         // The player's first, then the others from the nearest.
         const V eye{d.view[0].position[0], d.view[0].position[1], d.view[0].position[2]}, eye2{d.view[1].position[0], d.view[1].position[1], d.view[1].position[2]};
         const auto away = [&](const Fire &f) { const float a = length(f.back(0).at - eye); return d.place2[2] > 1u ? std::min(a, length(f.back(0).at - eye2)) : a; };
-        const Fire *order[8];
+        const Fire *order[12];
         int many = 0;
         for (const Fire &f : g_fires)
             if (f.car && f.count > 1 && g_now - f.seen < 0.05f && f.seen <= g_now)
@@ -354,7 +400,7 @@ namespace srflames
             const float far = away(f);
             if (far > 420.0f || (f.power < 0.01f && f.boost < 0.01f && f.pop < 0.01f))
                 continue;
-            const float ahead = std::max(f.back(0).time - f.back(1).time, 1e-3f);
+            const float ahead = lead(f);
             const Pose next = f.at(-ahead);
             int which = -1;
             for (int i = 0; i < static_cast<int>(d.place2[3]); ++i)
@@ -397,9 +443,20 @@ namespace srflames
                     return from + along + side;
                 };
                 const V half = gas(life * 0.5f), end = gas(life);
+                // The fire of somebody else who goes by right over the camera filled the screen for one picture: it goes out as it comes that near.
+                float clear = 1.0f;
+                static const bool blinds = std::getenv("SR_OLDNEARFIRE") != nullptr; // tests
+                if (!f.own && !blinds && far < 30.0f)
+                {
+                    const auto gap = [&](V e, V p, V q) { const V w = q - p; const float k = near01(dot(e - p, w) / std::max(dot(w, w), 1e-4f)); return length(e - (p + w * k)); };
+                    float least = std::min(gap(eye, from, half), gap(eye, half, end));
+                    if (d.place2[2] > 1u) least = std::min({least, gap(eye2, from, half), gap(eye2, half, end)});
+                    clear = near01((least - 1.3f) / 2.2f); clear = clear * clear * (3.0f - 2.0f * clear);
+                    if (clear < 0.02f) continue;
+                }
                 auto &o = d.fire[fires++];
                 put(o.a, from, hole * (0.95f + 0.22f * f.boost + 0.20f * f.kick + 0.9f * f.pop) * (1.0f + 0.06f * move));
-                put(o.b, half, std::min(1.35f, 0.42f + 0.50f * f.power + 0.35f * f.boost + 0.30f * f.pop) * (1.0f + 0.08f * move));
+                put(o.b, half, clear * std::min(1.35f, 0.42f + 0.50f * f.power + 0.35f * f.boost + 0.30f * f.pop) * (1.0f + 0.08f * move));
                 put(o.c, end, near01(f.boost + 0.35f * f.kick));
                 o.d[0] = f.gone * (0.9f + 0.05f * static_cast<float>(i)); o.d[1] = seed; o.d[2] = 0.0f; o.d[3] = f.pop;
                 glow = glow + (from + half) * 0.5f;

@@ -148,5 +148,6 @@ static const char *const sr_pipelines[] = {
 	"up1 15 2 4194303 0 1",
 	"wread 0",
 	"wshade 0",
+	"wspace 0",
 	"wwrite 0",
 };

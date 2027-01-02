@@ -1,3 +1,4 @@
+#include "sr_window.h"
 #include "sr_meter.h"
 #include "sr_config.h"
 #include "sr_load.h"
@@ -137,7 +138,7 @@ namespace
     void panel()
     {
         const srload::Numbers load = srload::now();
-        const float u = std::max(0.75f, static_cast<float>(GetScreenHeight()) / 1080.0f);
+        const float u = std::max(0.75f, static_cast<float>(srwin::height(GetScreenHeight())) / 1080.0f);
         letters(g_small, 15.0f * u);
         letters(g_plain, 18.0f * u);
         letters(g_big, 58.0f * u);
@@ -145,7 +146,7 @@ namespace
         const bool memory = load.cardMemory >= 0.0f || load.memory >= 0.0f;
         const float height = edge * 1.7f + 56.0f * u + 14.0f * u + plot + 14.0f * u + (load.processor >= 0.0f ? meter : 0.0f) + (load.card >= 0.0f ? meter : 0.0f) + (memory ? 22.0f * u : 0.0f);
         // The game writes in the four corners: the free part of the left side.
-        const float left = std::floor(18.0f * u), top = std::floor(std::max(14.0f * u, static_cast<float>(GetScreenHeight()) * 0.435f - height * 0.5f));
+        const float left = std::floor(18.0f * u), top = std::floor(std::max(14.0f * u, static_cast<float>(srwin::height(GetScreenHeight())) * 0.435f - height * 0.5f));
         const float x = left + edge, right = left + width - edge, line = std::max(1.0f, std::floor(u));
         rounded(left - line, top - line, width + 2.0f * line, height + 2.0f * line, 17.0f * u, Color{255, 255, 255, 34});
         rounded(left, top, width, height, 16.0f * u, Color{10, 12, 20, 214});
@@ -251,7 +252,7 @@ namespace srmeter
     {
         if (mode == 2 && small == 1.0f)
             return panel();
-        const float u = std::max(small < 1.0f ? 0.5f : 0.75f, small * static_cast<float>(GetScreenHeight()) / 1080.0f);
+        const float u = std::max(small < 1.0f ? 0.5f : 0.75f, small * static_cast<float>(srwin::height(GetScreenHeight())) / 1080.0f);
         Letters &font = small < 1.0f ? g_plain : g_big;
         letters(font, 30.0f * u);
         const std::string text = number("%.0f", g_rate) + " FPS";

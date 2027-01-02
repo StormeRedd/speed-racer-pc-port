@@ -9,7 +9,7 @@ namespace srlobby
     void bye();                                 // the window closes: the others in the room hear it at once
     // By the game's thread.
     bool covers();                              // the screens are over the game: it gets no buttons
-    bool quiet(bool anything);                  // what was still held when they closed is not for the game either
+    bool closed();                              // they have just closed (says it once): what closed them is not for the game
     bool racing();                              // an online race: "start" is not the game's pause
     bool finished(); // an online race is over: its results, and the way back to the menus
     int step(); // tests: where the online screens are, 0 off to 7 on the way back to the main menu

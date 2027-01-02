@@ -55,6 +55,7 @@ bool world();                                      // the meeting place answers
     inline bool beyond(uint32_t ip) { return (ip & 0xFFu) == 240u; }
     void everywhere(const void *data, size_t size);
     void carry(const sronline::Address &to, const void *data, size_t size, bool both = false); // both: straight and through the meeting place, when nothing came back
+    bool straight(const sronline::Address &to); // not through the meeting place
     std::string way(const sronline::Address &to); // for the record: how one is reached
     int came(sronline::Address &from, char *data, int size); // the size of what is in it for the room or the race, or 0
 }

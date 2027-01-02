@@ -101,7 +101,7 @@ namespace
     Person person(const Core &c, const Address &from)
     {
         Person p; p.id = c.id; p.nick = nickOf(c.nick, sizeof c.nick); p.face = c.face % 25; p.points = std::min(c.points, 99999999u); p.wins = std::min(c.wins, 9999999u); p.races = std::min(c.races, 9999999u);
-        p.state = std::min<uint8_t>(c.state, Alone); p.open = c.open % 3; p.people = std::min<uint8_t>(c.people, 8); p.track = c.track % 6; p.free = c.free != 0; p.room = c.room; p.name = clean(c.name, sizeof c.name - 1); { const auto big = [](char v) { return v >= 'A' && v <= 'Z'; }; if (!c.name[45] && big(c.name[46]) && big(c.name[47])) p.land = {c.name[46], c.name[47]}; }
+        p.state = std::min<uint8_t>(c.state, Alone); p.open = c.open % 3; p.people = std::min<uint8_t>(c.people, 8); p.track = c.track % srroom::kTrackKinds; p.free = c.free != 0; p.room = c.room; p.name = clean(c.name, sizeof c.name - 1); { const auto big = [](char v) { return v >= 'A' && v <= 'Z'; }; if (!c.name[45] && big(c.name[46]) && big(c.name[47])) p.land = {c.name[46], c.name[47]}; }
         // Where its room is kept: by itself, or by somebody of its own net (never this computer's own loop, when it is another one).
         p.keeper = c.kport ? Address{c.kip, c.kport} : from;
         if ((p.keeper.ip & 0xFFu) == 127u && (from.ip & 0xFFu) != 127u) p.keeper.ip = from.ip;
@@ -361,6 +361,13 @@ void carry(const Address &to, const void *data, size_t size, bool both)
     }
     if (!at.port) return;
     std::memcpy(all, &p, sizeof p); std::memcpy(all + sizeof p, data, size); sronline::send(at, all, sizeof p + size);
+}
+bool straight(const Address &to)
+{
+    if (!beyond(to.ip)) return true;
+    std::lock_guard<std::mutex> hold(g_routes);
+    for (const Route &r : g_route) if (r.number == numberOf(to.ip) && sronline::now() - r.heard < 5.0) return true;
+    return false;
 }
 std::string way(const Address &to)
 {

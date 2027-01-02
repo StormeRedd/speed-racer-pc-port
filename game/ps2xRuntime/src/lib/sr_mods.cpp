@@ -58,6 +58,8 @@ namespace
         return o;
     }
 
+    size_t wrapped(size_t n) { return n + 5u * std::max<size_t>(1u, (n + 65534u) / 65535u); } // how long that gets
+
     std::string lower(std::string s)
     {
         for (char &c : s)
@@ -265,7 +267,102 @@ namespace
         return true;
     }
 
-    void build(const Zip &zip, std::map<std::string, Bytes> &files, srmods::Tail &tail)
+    // espaco.dat: the tracks in space. They are some 200 MB, and only the one that is driven is needed: taken into memory with the rest they made the game
+    // open later and took that memory from everybody. Here only the list is read; the files are put together from the disk as the game asks for them, out of
+    // what is ours and the few pieces that come from the person's own disc.
+    struct Space
+    {
+        struct Step { uint32_t to, n; uint64_t from; bool own; }; // "own": out of "taken", the pieces of the person's disc
+        struct One { std::vector<std::string> names; uint32_t sum = 0u, plain = 0u; uint64_t at = 0u; Bytes head; std::vector<Step> steps; uint64_t size() const { return head.size() + wrapped(plain); } };
+        std::vector<One> all;
+        Bytes taken;
+        uint64_t size = 0u;
+        std::FILE *file = nullptr;
+        std::mutex lock;
+
+        bool open(const Zip &zip, const std::filesystem::path &path, bool screens)
+        {
+            std::FILE *f = srdisc::openStream(path);
+            if (!f) return false;
+            std::error_code error; const uint64_t whole = std::filesystem::file_size(path, error);
+            uint8_t start[20];
+            bool good = !error && std::fread(start, 1, 20, f) == 20 && std::memcmp(start, "SRESPAC1", 8) == 0 && r32(start + 8) < (16u << 20);
+            Bytes d(good ? r32(start + 8) : 0u);
+            uint64_t length = 0u; std::memcpy(&length, start + 12, 8);
+            good = good && length == whole && std::fread(d.data(), 1, d.size(), f) == d.size(); // (a file that came only in part is not used)
+            size_t at = 0;
+            const auto number = [&]() -> uint32_t { if (!good || at + 4 > d.size()) { good = false; return 0u; } at += 4; return r32(d.data() + at - 4); };
+            const auto words = [&]() -> std::string { const uint32_t n = number(); if (!good || at + n > d.size()) { good = false; return {}; } at += n; return std::string(reinterpret_cast<const char *>(d.data()) + at - n, n); };
+            const Originals original(zip);
+            std::map<std::string, std::pair<Bytes, uint32_t>> olds;
+            for (uint32_t left = number(); good && left > 0u; --left)
+            {
+                One o;
+                for (uint32_t n = number(); good && n > 0u; --n) o.names.push_back(words());
+                const std::string from = words();
+                if (!from.empty() && !olds.count(from)) { Bytes b = original(from); const uint32_t s = crc(b); olds[from] = {std::move(b), s}; }
+                static const std::pair<Bytes, uint32_t> none; const auto &[old, sumOld] = from.empty() ? none : olds[from];
+                const uint32_t before = number(), was = number(); o.sum = number(); o.plain = number();
+                good = good && (from.empty() || (old.size() == was && sumOld == before));
+                uint32_t to = 0u;
+                for (uint32_t n = number(); good && n > 0u; --n)
+                {
+                    const uint32_t place = number(), many = number(), lo = place == ~0u ? number() : 0u, hi = place == ~0u ? number() : 0u;
+                    Step s{to, many, uint64_t(lo) | uint64_t(hi) << 32, place != ~0u};
+                    good = good && many <= o.plain - to && (s.own ? uint64_t(place) + many <= old.size() : s.from + many <= whole);
+                    if (!good) break;
+                    if (s.own) { s.from = taken.size(); taken.insert(taken.end(), old.begin() + place, old.begin() + place + many); }
+                    o.steps.push_back(s); to += many;
+                }
+                good = good && to == o.plain && !o.names.empty();
+                if (good && (screens || o.names[0].find("/menudefs/") == std::string::npos)) all.push_back(std::move(o)); // the menus as the game made them know nothing of these tracks
+            }
+            if (!good) { std::fprintf(stderr, "[mods] the tracks in space do not fit: %s\n", length != whole ? "the file is not whole" : "this disc is another one"); std::fclose(f); all.clear(); taken.clear(); return false; }
+            file = f;
+            for (One &o : all)
+            {
+                const std::string &name = o.names[0]; Bytes &h = o.head;
+                w32(h, 0x04034B50u); w16(h, 20); w16(h, 0); w16(h, 8); w16(h, 33772); w16(h, 14616); w32(h, o.sum); w32(h, uint32_t(wrapped(o.plain))); w32(h, o.plain); w16(h, uint32_t(name.size())); w16(h, 0);
+                h.insert(h.end(), name.begin(), name.end());
+                o.at = size; size += o.size();
+            }
+            return true;
+        }
+        void plain(const One &o, uint32_t at, uint8_t *out, size_t n) // with the lock
+        {
+            auto s = std::upper_bound(o.steps.begin(), o.steps.end(), at, [](uint32_t a, const Step &b) { return a < b.to; }); --s;
+            for (; n != 0u && s != o.steps.end(); ++s)
+            {
+                const uint32_t in = at - s->to; const size_t k = std::min<size_t>(n, s->n - in);
+                if (s->own) std::memcpy(out, taken.data() + s->from + in, k);
+                else if (_fseeki64(file, int64_t(s->from + in), SEEK_SET) != 0 || std::fread(out, 1, k, file) != k) { static bool told = false; if (!told) std::fprintf(stderr, "[mods] the tracks in space could not be read\n"); told = true; std::memset(out, 0, k); }
+                out += k; at += uint32_t(k); n -= k;
+            }
+        }
+        void read(uint64_t at, uint8_t *out, size_t n)
+        {
+            std::lock_guard<std::mutex> hold(lock);
+            auto o = std::upper_bound(all.begin(), all.end(), at, [](uint64_t a, const One &b) { return a < b.at; }); --o;
+            for (; n != 0u && o != all.end(); ++o)
+            {
+                uint64_t in = at - o->at;
+                while (n != 0u && in < o->size())
+                {
+                    size_t k;
+                    if (in < o->head.size()) { k = std::min<size_t>(n, o->head.size() - size_t(in)); std::memcpy(out, o->head.data() + in, k); }
+                    else
+                    {
+                        const uint64_t w = in - o->head.size(); const uint32_t block = uint32_t(w / 65540u), inside = uint32_t(w % 65540u), first = block * 65535u, many = std::min<uint32_t>(65535u, o->plain - first);
+                        if (inside < 5u) { const uint8_t h[5] = {uint8_t(first + many == o->plain), uint8_t(many), uint8_t(many >> 8), uint8_t(~many), uint8_t(~many >> 8)}; k = std::min<size_t>(n, 5u - inside); std::memcpy(out, h + inside, k); }
+                        else { k = std::min<size_t>(n, many - (inside - 5u)); plain(*o, first + inside - 5u, out, k); }
+                    }
+                    out += k; in += k; at += k; n -= k;
+                }
+            }
+        }
+    };
+
+    void build(const Zip &zip, std::map<std::string, Bytes> &files, srmods::Tail &tail, const Space &space)
     {
         struct Entry { std::string key; Bytes bytes; };
         std::vector<Entry> all;
@@ -273,22 +370,40 @@ namespace
         {
             const size_t n = 46 + r16(zip.list.data() + p + 28) + r16(zip.list.data() + p + 30) + r16(zip.list.data() + p + 32);
             const std::string key = lower(zip.name(p));
-            if (!files.count(key))
+            if (!files.count(key) && std::none_of(space.all.begin(), space.all.end(), [&](const Space::One &o) { return std::find(o.names.begin(), o.names.end(), key) != o.names.end(); }))
                 all.push_back({key, Bytes(zip.list.begin() + p, zip.list.begin() + p + n)});
         }
-        tail.from = zip.index;
+        tail.from = zip.index; tail.mid = space.size;
+        for (const Space::One &s : space.all)
+            for (const std::string &name : s.names)
+            {
+                Bytes o;
+                w32(o, 0x02014B50u); w16(o, 20); w16(o, 20); w16(o, 0); w16(o, 8); w16(o, 33772); w16(o, 14616);
+                w32(o, s.sum); w32(o, uint32_t(wrapped(s.plain))); w32(o, s.plain); w16(o, uint32_t(name.size())); w16(o, 0);
+                w16(o, 0); w16(o, 0); w16(o, 0); w32(o, 0x81B60000u); w32(o, uint32_t(tail.from + s.at));
+                o.insert(o.end(), name.begin(), name.end());
+                all.insert(std::lower_bound(all.begin(), all.end(), name, [](const Entry &e, const std::string &k) { return e.key < k; }), {name, std::move(o)});
+            }
+        const uint64_t base = tail.from + tail.mid;
+        std::vector<std::pair<const Bytes *, uint32_t>> ways; // a track in space has one way for all its lengths: the same file under several names, kept once
         for (const auto &[name, data] : files)
         {
-            const Bytes packed = wrap(data);
-            const uint32_t sum = crc(data), where = uint32_t(tail.from + tail.bytes.size());
+            const bool way = name.find("/geo/") != std::string::npos; uint32_t same = 0;
+            if (way) for (const auto &[other, at] : ways) if (*other == data) { same = at; break; }
+            const Bytes packed = same ? Bytes() : wrap(data);
+            const uint32_t sum = crc(data), where = same ? same : uint32_t(base + tail.bytes.size()), size = same ? uint32_t(wrapped(data.size())) : uint32_t(packed.size());
+            if (way && !same) ways.push_back({&data, where});
             const auto common = [&](Bytes &o) {
                 w16(o, 20); w16(o, 0); w16(o, 8); w16(o, 33772); w16(o, 14616);
-                w32(o, sum); w32(o, uint32_t(packed.size())); w32(o, uint32_t(data.size())); w16(o, uint32_t(name.size())); w16(o, 0);
+                w32(o, sum); w32(o, size); w32(o, uint32_t(data.size())); w16(o, uint32_t(name.size())); w16(o, 0);
             };
-            w32(tail.bytes, 0x04034B50u);
-            common(tail.bytes);
-            tail.bytes.insert(tail.bytes.end(), name.begin(), name.end());
-            tail.bytes.insert(tail.bytes.end(), packed.begin(), packed.end());
+            if (!same)
+            {
+                w32(tail.bytes, 0x04034B50u);
+                common(tail.bytes);
+                tail.bytes.insert(tail.bytes.end(), name.begin(), name.end());
+                tail.bytes.insert(tail.bytes.end(), packed.begin(), packed.end());
+            }
             Bytes o;
             w32(o, 0x02014B50u);
             w16(o, 20);
@@ -298,14 +413,14 @@ namespace
             const auto place = std::lower_bound(all.begin(), all.end(), name, [](const Entry &e, const std::string &k) { return e.key < k; });
             all.insert(place, {name, std::move(o)});
         }
-        const uint32_t start = uint32_t(tail.from + tail.bytes.size());
+        const uint32_t start = uint32_t(base + tail.bytes.size());
         for (const Entry &e : all)
             tail.bytes.insert(tail.bytes.end(), e.bytes.begin(), e.bytes.end());
-        const uint32_t length = uint32_t(tail.from + tail.bytes.size()) - start;
+        const uint32_t length = uint32_t(base + tail.bytes.size()) - start;
         w32(tail.bytes, 0x06054B50u);
         w16(tail.bytes, 0); w16(tail.bytes, 0); w16(tail.bytes, uint32_t(all.size())); w16(tail.bytes, uint32_t(all.size()));
         w32(tail.bytes, length); w32(tail.bytes, start); w16(tail.bytes, 0);
-        tail.size = tail.from + tail.bytes.size();
+        tail.size = base + tail.bytes.size();
     }
 }
 
@@ -316,6 +431,7 @@ namespace
         srdisc::Part part;
         std::string zipName, mapName;
         srmods::Tail zip, map;
+        Space space;
         struct Kind { std::string name; Bytes data[3]; size_t at = 0; int car = 0; }; // the third: the new one as the other drivers have it, with fewer points
         std::vector<Kind> kinds;
         std::vector<Kind> cars; // the cars that have another version: the two of each file, as long as the longer one
@@ -337,11 +453,11 @@ namespace
             if (zipName.empty() || !original.read(zipName))
                 return;
             std::map<std::string, Bytes> files;
-            if (const wchar_t *folder = _wgetenv(L"SR_MOD_DIR")) // whole files, for trying things out
+            const auto whole = [&](const wchar_t *folder)
             {
                 std::error_code error;
                 for (const auto &item : std::filesystem::recursive_directory_iterator(folder, error))
-                    if (item.is_regular_file())
+                    if (item.is_regular_file() && item.path().extension() != L".dds") // (its pictures are read from there by themselves)
                     {
                         std::FILE *f = srdisc::openStream(item.path());
                         Bytes data(size_t(item.file_size()));
@@ -350,11 +466,17 @@ namespace
                         if (f)
                             std::fclose(f);
                     }
-            }
+            };
+            if (const wchar_t *folder = _wgetenv(L"SR_MOD_DIR")) // whole files, for trying things out
+                whole(folder);
             else
             {
                 patch(original, srcfg::home() / L"moderno" / (srcfg::get().modern ? L"telas.dat" : L"classico.dat"), files); // classico.dat: only the line Online of the main menu
             }
+            if (const wchar_t *folder = _wgetenv(L"SR_MOD_PLUS")) // the same, on top of the screens
+                whole(folder);
+            else if (!_wgetenv(L"SR_MOD_DIR") && space.open(original, srcfg::home() / L"moderno" / L"espaco.dat", srcfg::get().modern))
+                for (const Space::One &o : space.all) for (const std::string &name : o.names) files.erase(name);
             // Both kinds of handling are kept, each file as long as the longer of the two: which one the game reads can change between races.
             std::map<std::string, Bytes> better;
             const bool known = patch(original, srcfg::home() / L"moderno" / L"fisica.dat", better);
@@ -413,9 +535,9 @@ namespace
                     }
                 std::fprintf(stderr, "[mods] %d panels go to the edges\n", moved);
             }
-            if (files.empty())
+            if (files.empty() && space.all.empty())
                 return;
-            build(original, files, zip);
+            build(original, files, zip, space);
             for (Kind &k : kinds) // where each one lies in the new part
             {
                 const Bytes &d = k.data[srcfg::get().physics ? 1 : 0];
@@ -431,7 +553,7 @@ namespace
             std::erase_if(cars, [](const Kind &k) { return !k.at; });
             part = original.part;
             on = correctMap();
-            std::fprintf(stderr, "[mods] %zu files changed, %zu KB, %s\n", files.size(), zip.bytes.size() >> 10, on ? "on" : "NOT USED: no room on the disc");
+            std::fprintf(stderr, "[mods] %zu files changed, %zu KB, tracks in space %zu files, %zu KB from the disk, %s\n", files.size(), zip.bytes.size() >> 10, space.all.size(), size_t(space.size >> 10), on ? "on" : "NOT USED: this disc is another one");
         }
 
         // "\DATA\PS2.ZIP;1",first,last,count,bytes;
@@ -446,13 +568,9 @@ namespace
             if (end == std::string::npos)
                 return false;
             const uint64_t first = std::strtoull(s.c_str() + at + name.size(), nullptr, 10), count = (zip.size + 2047) / 2048;
-            uint64_t next = ~uint64_t(0);
-            for (size_t p = s.find("\","); p != std::string::npos; p = s.find("\",", p + 2))
-                if (const uint64_t other = std::strtoull(s.c_str() + p + 2, nullptr, 10); other > first)
-                    next = std::min(next, other);
-            if (first * 2048 != part.offset || first + count > next)
+            if (first * 2048 != part.offset || zip.size > 0x7FFFFFFFull)
                 return false;
-            s.replace(at + name.size(), end - at - name.size(), std::to_string(first) + "," + std::to_string(first + count - 1) + "," + std::to_string(count) + "," + std::to_string(zip.size));
+            s.replace(at + name.size(), end - at - name.size(), std::to_string(srmods::kFar) + "," + std::to_string(srmods::kFar + count - 1) + "," + std::to_string(count) + "," + std::to_string(zip.size));
             map.bytes.assign(s.begin(), s.end());
             map.size = map.bytes.size();
             return true;
@@ -472,6 +590,13 @@ namespace srmods
     {
         const Mods &m = mods();
         return !m.on || name.empty() ? nullptr : name == m.zipName ? &m.zip : name == m.mapName ? &m.map : nullptr;
+    }
+
+    void tail(const Tail &t, uint64_t at, void *out, size_t bytes)
+    {
+        uint8_t *to = static_cast<uint8_t *>(out); const uint64_t base = t.from + t.mid;
+        if (at < base) { const size_t n = size_t(std::min<uint64_t>(bytes, base - at)); mods().space.read(at - t.from, to, n); to += n; at += n; bytes -= n; }
+        if (bytes) std::memcpy(to, t.bytes.data() + (at - base), bytes);
     }
 
     void physics(bool better)
@@ -504,6 +629,9 @@ namespace srmods
         std::fprintf(stderr, "[mods] car %d: %s version\n", car, newer == 2 ? "the new, as others see it," : newer ? "the new" : "the first");
     }
 
+    bool atFar(uint32_t sector) { const Mods &m = mods(); return m.on && sector >= kFar && sector < kFar + (m.zip.size + 2047u) / 2048u; }
+    uint64_t placeOf(uint32_t sector) { return mods().part.offset + uint64_t(sector - kFar) * 2048u; }
+
     uint64_t packageStart()
     {
         static const uint64_t start = [] {
@@ -522,19 +650,37 @@ namespace srmods
         static const std::vector<Range> ranges = []
         {
             std::vector<Range> out;
-            Zip zip;
+            // With what we add: a track of our own is one of those files. Only what each track has for itself tells it apart, its way and
+            // its ground: the tracks in space take a lamp and a few other things from the first one.
+            Zip own;
             const std::string name = srdisc::find("DATA/PS2.ZIP");
-            if (name.empty() || !zip.read(name))
+            if (name.empty())
                 return out;
+            if (const Mods &m = mods(); m.on) // the list as the game gets it
+            {
+                const auto &all = m.zip.bytes; const size_t n = all.size(); own.part = m.part;
+                if (n < 22 || r32(all.data() + n - 22) != 0x06054B50u) return out;
+                const uint64_t index = r32(all.data() + n - 6) - m.zip.from - m.zip.mid, long_ = r32(all.data() + n - 10);
+                if (index + long_ > n) return out;
+                own.list.assign(all.begin() + ptrdiff_t(index), all.begin() + ptrdiff_t(index + long_));
+                for (size_t p = 0; p + 46 <= own.list.size() && r32(own.list.data() + p) == 0x02014B50u; p += 46 + r16(own.list.data() + p + 28) + r16(own.list.data() + p + 30) + r16(own.list.data() + p + 32))
+                    own.at.push_back(p);
+            }
+            else if (!own.read(name))
+                return out;
+            const Zip &zip = own;
             for (const size_t p : zip.at)
             {
                 const std::string n = lower(zip.name(p));
-                const size_t at = n.find("tracks/t0");
-                if (at == std::string::npos || at + 10 >= n.size() || n[at + 10] != '/' || n[at + 9] < '1' || n[at + 9] > '6')
+                const size_t at = n.find("tracks/t");
+                if (at == std::string::npos || at + 11 >= n.size() || n[at + 10] != '/' || !std::isdigit(static_cast<unsigned char>(n[at + 8])) || !std::isdigit(static_cast<unsigned char>(n[at + 9])))
+                    continue;
+                const int which = (n[at + 8] - '0') * 10 + n[at + 9] - '0';
+                if (which < 1 || which > 10 || (n.compare(at + 11, 4, "geo/") != 0 && n.compare(at + 11, 7, n.substr(at + 7, 3) + ".xds") != 0) || (n.size() > 4 && n.compare(n.size() - 4, 4, ".trk") == 0))
                     continue;
                 const uint8_t *e = zip.list.data() + p;
                 const uint64_t from = zip.part.offset + r32(e + 42);
-                out.push_back({from, from + 30 + n.size() + r32(e + 20), n[at + 9] - '0'});
+                out.push_back({from, from + 30 + n.size() + r32(e + 20), which});
             }
             return out;
         }();
@@ -543,11 +689,12 @@ namespace srmods
         for (const Range &r : ranges)
         {
             const uint64_t from = std::max(place, r.from), to = std::min(place + bytes, r.to);
-            if (to > from && to - from >= most)
+            if (r.from >= place + 2048u) continue; // it asked for what begins in its first sector: a file that only follows in the same piece is not the one (the Ice Planet was taken for the Asteroid Belt, and got its storm of sand)
+            if (to > from && to - from >= most && 2u * (to - from) >= std::min<uint64_t>(bytes, r.to - r.from)) // the game reads pieces of 64 KB: a file nearby comes along with a part of itself
                 most = to - from, which = r.track;
         }
         if (which != 0 && g_track.exchange(which, std::memory_order_relaxed) != which)
-            std::fprintf(stderr, "[mods] track %d\n", which);
+            std::fprintf(stderr, "[mods] track %d (read %llu + %zu)\n", which, static_cast<unsigned long long>(place), bytes);
     }
 
     bool read(uint64_t place, uint8_t *out, size_t bytes)
@@ -571,12 +718,12 @@ namespace srmods
         if (bytes > first && !m.cars.empty())
         {
             held.lock();
-            const uint64_t from = offset + first - m.zip.from, to = from + bytes - first;
+            const uint64_t from = offset + first - std::min(offset + first, m.zip.from + m.zip.mid), to = offset + bytes - std::min(offset + bytes, m.zip.from + m.zip.mid);
             for (const Mods::Kind &k : m.cars)
                 if (k.at >= from && k.at < to) { if (const auto newer = g_asks.load()) turn(m, k.car, newer(k.car)); }
         }
         if (bytes > first)
-            std::memcpy(out + first, m.zip.bytes.data() + (offset + first - m.zip.from), bytes - first);
+            tail(m.zip, offset + first, out + first, bytes - first);
         std::memset(out + bytes, 0, wanted - bytes);
         return true;
     }

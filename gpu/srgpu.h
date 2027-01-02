@@ -61,6 +61,7 @@ SRGPU_API void srgpu_unlock_frame(void);
 SRGPU_API int srgpu_share(const uint8_t uuid[16]);
 SRGPU_API void *srgpu_shared_handle(uint64_t shared);                         // opaque Win32 handle; the caller closes it; while the frame is locked
 SRGPU_API void srgpu_stats(SrGpuStats *out);
+SRGPU_API void srgpu_notes(const char *path); // tests: what was drawn in the last pictures
 // What the card's driver is preparing just now on that thread (0: on any), for the log when the game falls: waits for nobody. 0: nothing.
 SRGPU_API int srgpu_doing(char *text, uint32_t bytes, uint32_t thread);
 #ifdef __cplusplus

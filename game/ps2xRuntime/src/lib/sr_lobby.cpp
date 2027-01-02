@@ -1,3 +1,5 @@
+#include "sr_songs.h"
+#include "sr_space.h"
 #include "sr_lobby.h"
 #include "sr_config.h"
 #include "sr_online.h"
@@ -47,7 +49,7 @@ namespace
     std::mutex g_lock;
     std::string g_go, g_weather; // what starts the race; its weather
 
-    enum class Screen { Modes, Name, Profile, Faces, Create, Code, Search, Room, Pilot, Person, Phone, Sure, Trouble, RaceMenu, List, Word, People, Act, Talk, Call, Net, Mode, Garage, Expel, Photo };
+    enum class Screen { Modes, Name, Profile, Faces, Create, Code, Search, Room, Pilot, Person, Phone, Sure, Trouble, RaceMenu, List, Word, People, Act, Talk, Call, Net, Mode, Garage, Expel, Photo, Title };
     Screen g_screen = Screen::Modes, g_after = Screen::Modes;
     int g_pick[28] = {};
     int &pick(Screen s) { return g_pick[int(s)]; }
@@ -61,7 +63,7 @@ namespace
     struct Mute { std::string nick; bool chat = false, voice = false; int volume = 70; }; std::vector<Mute> g_mutes; // only for this player, by nick
     Mute *muteOf(const std::string &nick) { for (Mute &m : g_mutes) if (m.nick == nick) return &m; return nullptr; }
     // The photos: mine, when it is wanted, and those of the people I have met. A place in the list of the photos, from 1000 on, stands for a face wherever one is drawn.
-    bool g_own = false, g_land = true; std::vector<uint32_t> g_shots; std::vector<std::pair<std::string, uint32_t>> g_shotOf;
+    uint32_t g_title = 0; bool g_own = false, g_land = true; std::vector<uint32_t> g_shots; std::vector<std::pair<std::string, uint32_t>> g_shotOf;
     int looks(const std::string &nick, int face)
     {
         uint32_t photo = 0; if (nick == g_nick) photo = g_own ? srphoto::mark() : 0u;
@@ -102,12 +104,27 @@ namespace
     struct Name { std::string nick; int face = 0; } g_names[8];
     srroom::Rules g_raceRules; double g_carAt = -9.0; // when I chose my car
 
-    const char *const kTracks[] = {"Thunderhead", "Onuris", "Fuji", "Aurora", "Grand Prix", "Skorost"};
+    // The six of the game, whose names are the same everywhere, and the four of the Grand Prix Space: each is a world of its own with one road.
+    const char *const kTrackNames[] = {"Thunderhead", "Onuris", "Fuji", "Aurora", "Grand Prix", "Skorost", "Cintur\u00E3o de Asteroides", "Planeta de Gelo", "Templo do Sol", "Buraco Negro"};
+    constexpr int kFirstSpace = 6; static_assert(std::size(kTrackNames) >= size_t(srroom::kTrackKinds));
+    struct TrackNames { const char *operator[](size_t i) const { return i < size_t(kFirstSpace) ? kTrackNames[i] : T(kTrackNames[i]); } }; constexpr TrackNames kTracks;
     const char *const kRoutesOf[] = {"Curto", "M\u00E9dio", "Longo", "Curto ao contr\u00E1rio", "M\u00E9dio ao contr\u00E1rio", "Longo ao contr\u00E1rio"};
     const char *const kWeathersOf[] = {"Sorteado", "Sol", "Nublado", "Chuva", "Noite", "Noite com chuva", "Neblina", "Como no jogo", "Neve", "Noite com neve", "Nevasca", "Neblina com chuva"};
     const char *const kWeatherIds[] = {"auto", "sol", "nublado", "sempre", "noite", "noitechuva", "neblina", "nunca", "neve", "noiteneve", "nevasca", "neblinachuva"};
     const char *const kPhrasesOf[] = {"Bora!", "Espera a\u00ED", "Boa corrida", "Mais uma?"};
     constexpr srwords::List kRoutes{kRoutesOf}, kWeathers{kWeathersOf}, kPhrases{kPhrasesOf};
+    // Out there it does not rain. Each planet has its own storm, which the owner of the room leaves on or turns off; the weathers of the other tracks are only for them.
+    // A room keeps both apart in one number: 0 to 11 is a weather of the six tracks, 12 to 16 what was chosen for the planets. What was not chosen is the storm of the planet, or a draw on the six.
+    const char *const kAirsOf[] = {"Tempestade", "Desligada", "Poeira estelar", "Tempestade solar", "Sorteado"}; const char *const kAirIds[] = {"proprio", "limpo", "poeira", "solar", "auto"};
+    const char *const kStormsOf[] = {"Tempestade de areia", "Tempestade de gelo", "Tempestade de fogo", "Tempestade do espa\u00E7o"};
+    int airOf(int weather) { return weather >= 12 ? (weather - 12) % 5 : 0; }
+    int skyOf(int weather) { return weather < 12 ? weather : 0; }
+    const char *weatherOf(int track, int weather) { const int air = airOf(weather); return track < kFirstSpace ? kWeathers[size_t(skyOf(weather))] : T(air ? kAirsOf[air] : kStormsOf[(track - kFirstSpace) % 4]); }
+    const char *const kAirSays[] = {"A tempestade deste planeta, igual para todos. Para correr sem ela, escolha Desligada.", "Sem poeira nem tempestade: s\u00F3 as estrelas e o planeta.", "Gr\u00E3os que brilham no ar, da cor de cada planeta. Bem pouca, sem atrapalhar a vis\u00E3o.", "Ondas de luz saem do sol e, de vez em quando, um clar\u00E3o suave.", "Cada corrida sorteia o c\u00E9u, igual para todos, e ele pode mudar no meio."};
+    const char *routeOf(int track, int route) { return track < kFirstSpace ? kRoutes[size_t(route % 6)] : T(route % 6 < 3 ? "Sentido normal" : "Ao contr\u00E1rio"); }
+    const char *const kSpaceOf[] = {"Uma arena no meio dos asteroides, com o sol de verdade e uma volta completa no ar.", "Um mundo de gelo com auroras no c\u00E9u e curvas longas.", "Um templo sobre um mar de lava, bem perto do sol.", "A maior de todas: a corrida acontece em volta de um buraco negro."};
+    const char *longSpace(int track) { static const char *const how[] = {"Pista curta", "Pista m\u00E9dia", "Pista longa", "Pista infinita, a maior de todas"}; return T(how[std::clamp(track - kFirstSpace, 0, 3)]); }
+    const char *aboutSpace(int track) { return T(kSpaceOf[std::clamp(track - kFirstSpace, 0, 3)]); }
     constexpr int kCarName = 16;
     constexpr const char *kGrid = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
@@ -121,7 +138,7 @@ namespace
     void keepProfile()
     {
         std::ofstream out(file(), std::ios::trunc);
-        out << "[Perfil]\nNick=" << g_nick << "\nRosto=" << g_face << "\nMinhaFoto=" << int(g_own) << "\nPais=" << int(g_land) << "\nCarro=" << g_last << "\nSala=" << g_roomName << "\n"; if (g_internet >= 0) out << "Internet=" << g_internet << "\n"; if (!g_service.empty()) out << "Servico=" << g_service << "\n";
+        out << "[Perfil]\nNick=" << g_nick << "\nRosto=" << g_face << "\nTitulo=" << g_title << "\nMinhaFoto=" << int(g_own) << "\nPais=" << int(g_land) << "\nCarro=" << g_last << "\nSala=" << g_roomName << "\n"; if (g_internet >= 0) out << "Internet=" << g_internet << "\n"; if (!g_service.empty()) out << "Servico=" << g_service << "\n";
         out << "Voz=" << int(g_voice.on) << "\nMicrofone=" << g_voice.mic << "\nFone=" << g_voice.out << "\nFalar=" << int(g_voice.always) << "\nVolumeVoz=" << g_voice.volume << "\nTeclaFalar=" << g_voiceKey << "\n";
         out << "Pintura=" << g_coat << "\nVersaoMach6=" << (newerOf(0) ? 2 : 1) << "\nVersoesV2=" << g_newer << "\n"; for (int k = 0; k < 3; ++k) if (g_saved[k].used) out << "Salvo" << k + 1 << "=" << g_saved[k].car << "," << g_saved[k].paint << "," << g_saved[k].name << "\n";
         for (size_t k = g_mutes.size() > 60 ? g_mutes.size() - 60 : 0; k < g_mutes.size(); ++k) if (const Mute &m = g_mutes[k]; m.voice || m.chat || m.volume != 70) out << "Mudo=" << m.nick << "," << int(m.voice) + 2 * int(m.chat) << "," << m.volume << "\n";
@@ -142,6 +159,7 @@ namespace
             else if (name == "VolumeVoz") g_voice.volume = std::clamp(std::atoi(value.c_str()), 0, 100);
             else if (name == "TeclaFalar") g_voiceKey = std::atoi(value.c_str());
             else if (name == "Rosto") g_face = std::clamp(std::atoi(value.c_str()), 0, 24);
+            else if (name == "Titulo") g_title = uint32_t(std::strtoul(value.c_str(), nullptr, 10));
             else if (name == "MinhaFoto") g_own = value == "1";
             else if (name == "Pais") g_land = value != "0";
             else if (name == "Servico") g_service = value;
@@ -305,7 +323,7 @@ namespace
     srroom::Me self()
     {
         const Step s = g_step;
-        return {g_nick, g_face, g_car, g_car >= 0 ? dressed(g_car, g_coat) : 0u, g_own ? srphoto::mark() : 0u, g_ready, s != Step::Menu && s != Step::Off, (s == Step::Racing || s == Step::Done || s == Step::Leaving || s == Step::Returning) && srfall::still() > 12.0f, s == Step::Done || s == Step::Leaving || s == Step::Returning, ended()};
+        return {g_nick, g_face, g_car, g_car >= 0 ? dressed(g_car, g_coat) : 0u, g_own ? srphoto::mark() : 0u, g_title, g_ready, s != Step::Menu && s != Step::Off, (s == Step::Racing || s == Step::Done || s == Step::Leaving || s == Step::Returning) && srfall::still() > 12.0f, s == Step::Done || s == Step::Leaving || s == Step::Returning, ended()};
     }
 
     // As big as fits.
@@ -485,22 +503,23 @@ namespace
         else if (hit(Ok)) { if (on < 36) { if (name.size() < size_t(srroom::kNick)) name += kGrid[on]; } else if (on == 36) { if (!name.empty()) name.pop_back(); } else name.clear(); taken = false; }
     }
 #include "sr_lobby_photo.inl"
+#include "sr_lobby_title.inl"
     void profileScreen()
     {
-        int &on = pick(Screen::Profile); constexpr int rows = 6;
+        int &on = pick(Screen::Profile); constexpr int rows = 7;
         if (hit(Up)) on = (on + rows - 1) % rows;
         if (hit(Down)) on = (on + 1) % rows;
         srpeople::look(true); const auto &p = srpeople::me(); int friends = 0; for (const auto &f : srpeople::friends()) friends += !f.asked;
         dotMe(); stage(sight(VProfile)); banner(T("SEU PERFIL"), T("\u00C9 assim que os outros veem voc\u00EA"));
         {
-            const Slide s(-420, 0, in(1)); constexpr float y = 212, h = 228; const float w = wideAt(y, h); srpaint::slat(X0, y, w, h, kD0, {84, 44, 150, 255}, kSun, 3); visage(myLooks(), X0 + 76, y + 20, 188); fitted(X0 + 286, y + 44, g_nick, 36, w - 300, kWhite, Slanted, 'l', true);
-            const std::string land = srlands::name(myLand()); fitted(X0 + 272, y + 104, land.empty() ? std::string(T("\u00C9 assim que te veem")) : land, 16, w - 290, kPale); float x = X0 + 256; if (p.place > 0) x += pill(x, y + 146, F("{0} no rank", p.place), kSun, 'l', 14) + 12; pill(x, y + 146, F(friends == 1 ? "{0} amigo" : "{0} amigos", friends), kLime, 'l', 14);
+            const Slide s(-420, 0, in(1)); constexpr float y = 212, h = 228; const float w = wideAt(y, h); srpaint::slat(X0, y, w, h, kD0, {84, 44, 150, 255}, kSun, 3); visage(myLooks(), X0 + 76, y + 20, 188); const bool named = opened(g_title).which > 0; fitted(X0 + 286, y + (named ? 28.0f : 44.0f), g_nick, 36, w - 300, kWhite, Slanted, 'l', true); if (named) titled(X0 + 274, y + 82, g_title, 21, w - 300);
+            const std::string land = srlands::name(myLand()); fitted(X0 + 272, y + (named ? 120.0f : 104.0f), land.empty() ? std::string(T("\u00C9 assim que te veem")) : land, 16, w - 290, kPale); const float low = y + (named ? 152.0f : 146.0f); float x = X0 + 256; if (p.place > 0) x += pill(x, low, F("{0} no rank", p.place), kSun, 'l', 14) + 12; pill(x, low, F(friends == 1 ? "{0} amigo" : "{0} amigos", friends), kLime, 'l', 14);
         }
-        const std::string names[] = {T("Mudar o nick"), T("Usar foto do jogo"), T("Usar minha foto"), T("Editar a foto"), g_internet == 1 ? T("Internet: ligada") : T("Internet: desligada"), g_land ? T("Meu pa\u00EDs no mapa: aparece") : T("Meu pa\u00EDs no mapa: escondido")}; static const Icon icons[] = {IMan, IPair, IPlus, ILens, ISteps, IBolt}; static const Color colours[] = {kWhite, kLime, kSky, kSun, kLime, kSky};
+        const std::string names[] = {T("Mudar o nick"), T("T\u00EDtulo de jogador"), T("Usar foto do jogo"), T("Usar minha foto"), T("Editar a foto"), g_internet == 1 ? T("Internet: ligada") : T("Internet: desligada"), g_land ? T("Meu pa\u00EDs no mapa: aparece") : T("Meu pa\u00EDs no mapa: escondido")}; static const Icon icons[] = {IMan, ICup, IPair, IPlus, ILens, ISteps, IBolt}; static const Color colours[] = {kWhite, kSun, kLime, kSky, kSun, kLime, kSky};
         for (int k = 0; k < rows; ++k)
         {
-            const Slide s(-420, 0, in(2 + k)); constexpr float h = 74; const float y = 462 + 84.0f * float(k), w = wideAt(y, h); const bool this1 = k == on, can = k != 3 || srphoto::mine(); slab(X0, y, w, h, this1); icon(icons[k], X0 + 62, y + h / 2, 18, !can ? kFaint : this1 ? kWhite : colours[k]);
-            fitted(X0 + 108, y + 28, names[k], 18.5f, w - 190, can ? kWhite : kFaint); if ((k == 1 && !g_own) || (k == 2 && g_own)) tick(X0 + w - 62, y + h / 2, 12); chevron(X0 + w - 22 + (this1 ? 3.0f * float(std::sin(now() * 6.0)) : 0.0f), y + h / 2, 9);
+            const Slide s(-420, 0, in(2 + k)); constexpr float h = 64; const float y = 460 + 72.0f * float(k), w = wideAt(y, h); const bool this1 = k == on, can = k != 4 || srphoto::mine(); slab(X0, y, w, h, this1); icon(icons[k], X0 + 62, y + h / 2, 18, !can ? kFaint : this1 ? kWhite : colours[k]);
+            fitted(X0 + 108, y + 23, names[k], 18.5f, w - 190, can ? kWhite : kFaint); if ((k == 2 && !g_own) || (k == 3 && g_own)) tick(X0 + w - 62, y + h / 2, 12); chevron(X0 + w - 22 + (this1 ? 3.0f * float(std::sin(now() * 6.0)) : 0.0f), y + h / 2, 9);
         }
         { const Slide s(0, 110, in(7)); float x = 56; x += button(x, 988, T("Voltar"), Back) + 34; button(x, 988, T("Confirmar"), Ok); }
         corner(T("SUA HIST\u00D3RIA"), T("Corridas com 2 pessoas ou mais contam."));
@@ -508,7 +527,7 @@ namespace
         for (int k = 0; k < 4; ++k) { const Slide s(0, 160, in(2 + k)); const float x = 930 + 236.0f * float(k); box(x, 776, 220, 118, {16, 15, 40, 238}, {150, 110, 240, 255}, 2, 16); fitted(x + 110, 800, boxes[k].first, 42, 196, tones[k], Slanted, 'c'); fitted(x + 110, 862, boxes[k].second, 14.5f, 196, kPale, Plain, 'c'); }
         {
             const Slide s(0, 160, in(6)); const float x = card(918, 128, {150, 64, 255, 255}, 930, 932); int count; const Pilot *const all = pilots(count); const int car = std::max(0, g_last); srgarage::show(17, car, dressed(car, g_coat), srgarage::Small, 0, x - 18, 926, 196, 110); fitted(x + 190, 932, F("Seu carro: {0}", modelOf(car, dressed(car, g_coat))), 19, 670, kWhite);
-            const char *const says = on == 5 ? (g_land ? T("Os outros veem s\u00F3 o seu pa\u00EDs no planeta, nunca a cidade nem o endere\u00E7o.") : T("Voc\u00EA aparece nas listas, mas fora do mapa.")) : on == 4 ? (g_internet == 1 ? T("Joga com pessoas de outras casas. O endere\u00E7o da sua internet fica vis\u00EDvel.") : T("S\u00F3 com quem est\u00E1 na mesma casa, no mesmo roteador.")) : on == 2 ? (!srphoto::mine() ? T("Abre uma janela para escolher uma foto do seu computador.") : !g_own ? T("Volta a usar a foto que voc\u00EA j\u00E1 colocou.") : T("Abre uma janela para escolher outra foto do seu computador.")) : on == 3 ? (srphoto::mine() ? T("Mude o tamanho, o giro, o brilho e a cor da borda da sua foto.") : T("Primeiro escolha uma foto em Usar minha foto.")) : T("O rosto pode ser diferente do piloto que voc\u00EA usa na corrida.");
+            const char *const says = on == 1 ? T("Fica embaixo do seu nick nas salas. Voc\u00EA escolhe o t\u00EDtulo, o estilo e a cor.") : on == 6 ? (g_land ? T("Os outros veem s\u00F3 o seu pa\u00EDs no planeta, nunca a cidade nem o endere\u00E7o.") : T("Voc\u00EA aparece nas listas, mas fora do mapa.")) : on == 5 ? (g_internet == 1 ? T("Joga com pessoas de outras casas. O endere\u00E7o da sua internet fica vis\u00EDvel.") : T("S\u00F3 com quem est\u00E1 na mesma casa, no mesmo roteador.")) : on == 3 ? (!srphoto::mine() ? T("Abre uma janela para escolher uma foto do seu computador.") : !g_own ? T("Volta a usar a foto que voc\u00EA j\u00E1 colocou.") : T("Abre uma janela para escolher outra foto do seu computador.")) : on == 4 ? (srphoto::mine() ? T("Mude o tamanho, o giro, o brilho e a cor da borda da sua foto.") : T("Primeiro escolha uma foto em Usar minha foto.")) : T("O rosto pode ser diferente do piloto que voc\u00EA usa na corrida.");
             folded(x + 190, 1000, says, 15.5f, 670, kPale);
         }
         if (choosing()) return; // the window of Windows is open, or has just answered
@@ -516,10 +535,11 @@ namespace
         else if (hit(Ok))
         {
             if (on == 0) { g_after = Screen::Profile; to(Screen::Name); }
-            else if (on == 1) { pick(Screen::Faces) = g_face; to(Screen::Faces); }
-            else if (on == 2) { if (srphoto::mine() && !g_own) { g_own = true; keepProfile(); note(T("A sua foto est\u00E1 em uso")); } else srphoto::choose(); }
-            else if (on == 3) { if (srphoto::mine()) { srphoto::begin(); pick(Screen::Photo) = PZoom; g_moving = false; to(Screen::Photo); } else note(T("Primeiro escolha uma foto em Usar minha foto.")); }
-            else if (on == 4) { g_internet = g_internet == 1 ? 0 : 1; keepProfile(); reachOut(); }
+            else if (on == 1) { g_trying = opened(g_title); g_titleRow = 0; to(Screen::Title); }
+            else if (on == 2) { pick(Screen::Faces) = g_face; to(Screen::Faces); }
+            else if (on == 3) { if (srphoto::mine() && !g_own) { g_own = true; keepProfile(); note(T("A sua foto est\u00E1 em uso")); } else srphoto::choose(); }
+            else if (on == 4) { if (srphoto::mine()) { srphoto::begin(); pick(Screen::Photo) = PZoom; g_moving = false; to(Screen::Photo); } else note(T("Primeiro escolha uma foto em Usar minha foto.")); }
+            else if (on == 5) { g_internet = g_internet == 1 ? 0 : 1; keepProfile(); reachOut(); }
             else { g_land = !g_land; keepProfile(); }
         }
     }
@@ -557,6 +577,7 @@ namespace
         if (!line.empty()) { text(cx, y, line, cap, color, Plain, 'c', true); y += step; }
         return y;
     }
+    std::string songOf(int music) { return music == 0 ? std::string(T("Do jogo")) : music == 1 ? std::string(T("Sorteada entre as novas")) : std::string(srsongs::name(music - 1)); }
     std::string means(int on, const srroom::Rules &r)
     {
         const char *const track[] = {T("Pista met\u00E1lica e iluminada, com rampas que se cruzam no alto."), T("Deserto colorido com esfinge, palmeiras e uma volta enorme no ar."), T("Montanhas de neve e gelo, com curvas largas."), T("Est\u00E1dio coberto por uma c\u00FApula: l\u00E1 dentro n\u00E3o chove nem neva."), T("Cidade cheia de letreiros e luzes, com a torcida dos dois lados."), T("Base de foguetes no meio das rochas, com uma volta completa no ar.")}, *const route[] = {T("A volta mais curta da pista: corrida r\u00E1pida e disputada."), T("O meio-termo: nem curta, nem longa."), T("A volta mais comprida da pista: a corrida demora mais.")}, *const level[] = {T("A mais lenta. Boa para conhecer as pistas."), T("Mais r\u00E1pida que a categoria 1."), T("Muito r\u00E1pida: exige reflexo nas curvas."), T("Espelho: a pista aparece invertida, o que era esquerda vira direita.")};
@@ -567,19 +588,21 @@ namespace
         {
         case 0: return T("\u00C9 o nome que os outros veem na lista de salas.");
         case 1: return r.mode == srroom::kSurvival ? T("Quem explode est\u00E1 fora, e o \u00FAltimo carro inteiro vence. As batidas machucam mais a cada minuto, e em 3 minutos acaba.") : r.mode == srroom::kChampionship ? T("Quatro corridas em pistas diferentes. Cada chegada vale pontos, de 14 para o 1\u00BA at\u00E9 0 para o 8\u00BA, e quem somar mais \u00E9 o campe\u00E3o.") : T("Uma corrida com 8 carros. Vence quem cruzar a linha primeiro; os bots completam as vagas.");
-        case 2: return track[r.track % 6];
-        case 3: return std::string(route[r.route % 3]) + (r.route % 6 >= 3 ? std::string(" ") + T("Todos correm no sentido contr\u00E1rio.") : std::string());
+        case 2: return r.track >= kFirstSpace ? aboutSpace(r.track) : track[r.track];
+        case 3: if (r.track >= kFirstSpace) return T(r.route % 6 >= 3 ? "Todos correm no sentido contr\u00E1rio." : "Todos correm no sentido normal da pista.");
+            return std::string(route[r.route % 3]) + (r.route % 6 >= 3 ? std::string(" ") + T("Todos correm no sentido contr\u00E1rio.") : std::string());
         case 4: if (r.mode == srroom::kSurvival) return T("Aqui n\u00E3o se conta volta: a partida acaba quando sobra um carro, ou em 3 minutos."); return T("Quantas vezes todos passam pela linha. Mais voltas, corrida mais longa.");
         case 5: return level[r.level % 4];
-        case 6: return sky[r.weather % 12];
-        case 7: return r.physics ? T("O carro anda como no jogo de PS2: mais solto e escorregadio.") : T("Responde mais r\u00E1pido, segura melhor nas curvas e balan\u00E7a menos. A velocidade m\u00E1xima \u00E9 a mesma.");
-        case 8: if (r.mode == srroom::kChampionship) return T("No campeonato as quatro corridas s\u00E3o sempre em pistas diferentes."); return std::string(then[r.next % 2][0]) + " " + then[r.next % 2][1];
+        case 6: return r.track >= kFirstSpace ? T(kAirSays[airOf(r.weather)]) : sky[skyOf(r.weather)];
+        case 7: return r.music == 0 ? T("As m\u00FAsicas originais do jogo, como sempre foram.") : r.music == 1 ? T("Cada corrida sorteia uma das cinco m\u00FAsicas novas, a mesma para todos.") : T("Uma m\u00FAsica nova, feita para este jogo. Voc\u00EA j\u00E1 est\u00E1 ouvindo um trecho.");
+        case 8: return r.physics ? T("O carro anda como no jogo de PS2: mais solto e escorregadio.") : T("Responde mais r\u00E1pido, segura melhor nas curvas e balan\u00E7a menos. A velocidade m\u00E1xima \u00E9 a mesma.");
+        case 9: if (r.mode == srroom::kChampionship) return T("No campeonato as quatro corridas s\u00E3o sempre em pistas diferentes."); return std::string(then[r.next % 2][0]) + " " + then[r.next % 2][1];
         default: return std::string(why[r.open % 3][0]) + " " + why[r.open % 3][1];
         }
     }
     void createScreen()
     {
-        int &on = pick(Screen::Create); const int rows = g_rules.open == 2 ? 11 : 10; // the first line: its name; the last: its password
+        int &on = pick(Screen::Create); const int rows = g_rules.open == 2 ? 12 : 11; // the first line: its name; the last: its password
         on = std::min(on, rows - 1);
         if (hit(Up)) on = (on + rows - 1) % rows;
         if (hit(Down)) on = (on + 1) % rows;
@@ -587,39 +610,41 @@ namespace
         if (const int by = hit(Left) ? -1 : hit(Right) ? 1 : 0)
         {
             srroom::Rules &r = g_rules;
-            switch (on) { case 0: case 10: break; case 1: turn(r.mode, by, srroom::kModeCount); if (r.mode == srroom::kChampionship) r.next = 0; break; case 2: turn(r.track, by, 6); other = now(); side = by; break; case 3: turn(r.route, by, 6); break; case 4: if (r.mode == srroom::kSurvival) note(T("A sobreviv\u00EAncia n\u00E3o tem voltas: acaba em 3 minutos")); else turn(r.laps, by, 5); break; case 5: turn(r.level, by, 4); break; case 6: turn(r.weather, by, 12); break; case 7: turn(r.physics, by, 2); break; case 8: if (r.mode == srroom::kChampionship) note(T("No campeonato cada corrida \u00E9 em uma pista")); else turn(r.next, by, 2); break; default: turn(r.open, by, 3); }
+            switch (on) { case 0: case 11: break; case 1: turn(r.mode, by, srroom::kModeCount); if (r.mode == srroom::kChampionship) r.next = 0; break; case 2: { static int full = -1; const bool was = r.track >= kFirstSpace; turn(r.track, by, srroom::kTrackKinds); if (was != (r.track >= kFirstSpace)) r.weather = 0; if (r.track >= 7) { if (full < 0) full = r.laps; r.laps = 0; } else if (full >= 0) { r.laps = uint8_t(full); full = -1; } } if (r.track >= kFirstSpace) r.route = r.route >= 3 ? 3 : 0; other = now(); side = by; break; case 3: if (r.track >= kFirstSpace) r.route = r.route >= 3 ? 0 : 3; else turn(r.route, by, 6); break; case 4: if (r.mode == srroom::kSurvival) note(T("A sobreviv\u00EAncia n\u00E3o tem voltas: acaba em 3 minutos")); else turn(r.laps, by, 5); break; case 5: turn(r.level, by, 4); break; case 6: if (r.track >= kFirstSpace) { r.weather = uint8_t(airOf(r.weather)); turn(r.weather, by, 5); r.weather = uint8_t(r.weather + 12); } else { r.weather = uint8_t(skyOf(r.weather)); turn(r.weather, by, 12); } break; case 7: turn(r.music, by, srsongs::kSongs + 2); break; case 8: turn(r.physics, by, 2); break; case 9: if (r.mode == srroom::kChampionship) note(T("No campeonato cada corrida \u00E9 em uma pista")); else turn(r.next, by, 2); break; default: turn(r.open, by, 3); }
         }
         const srroom::Rules &r = g_rules; const std::string name = g_roomName.empty() ? F("Sala de {0}", g_nick) : g_roomName;
         dotMe(); if (srroom::view().in) dotsOf(srpeople::around(), 6); stage(sight(srroom::view().in ? VRoom : VList)); banner(g_editing ? T("REGRAS DA SALA") : T("CRIAR SALA"), T("Voc\u00EA \u00E9 o dono e escolhe as regras"));
         const char *const who[] = {T("S\u00F3 com c\u00F3digo"), T("Qualquer um"), T("Com senha")};
-        const std::string v[11] = {name, modeName(r.mode), F("Pista {0}", r.track + 1), kRoutes[r.route], r.mode == srroom::kSurvival ? std::string(T("Sem voltas")) : number(r.laps + 1), F("Categ. {0}", r.level + 1), kWeathers[r.weather], r.physics ? T("Original") : T("Melhorada"), r.next ? T("Sempre a mesma") : T("Sorteada"), who[r.open % 3], g_roomPass.empty() ? T("Escolha a senha") : g_roomPass};
-        const char *const names[11] = {T("Nome da sala"), T("Modo"), T("Pista"), T("Trajeto"), T("Voltas"), T("Categoria"), T("Clima"), T("F\u00EDsica"), T("Pr\u00F3xima pista"), T("Quem entra"), T("Senha")};
+        const std::string v[12] = {name, modeName(r.mode), F("Pista {0}", r.track + 1), routeOf(r.track, r.route), r.mode == srroom::kSurvival ? std::string(T("Sem voltas")) : number(r.laps + 1), F("Categ. {0}", r.level + 1), weatherOf(r.track, r.weather), songOf(r.music), r.physics ? T("Original") : T("Melhorada"), r.next ? T("Sempre a mesma") : T("Sorteada"), who[r.open % 3], g_roomPass.empty() ? T("Escolha a senha") : g_roomPass};
+        const char *const names[12] = {T("Nome da sala"), T("Modo"), T("Pista"), T("Trajeto"), T("Voltas"), T("Categoria"), T(r.track >= kFirstSpace ? "Tempestade" : "Clima"), T("M\u00FAsica"), T("F\u00EDsica"), T("Pr\u00F3xima pista"), T("Quem entra"), T("Senha")};
         { const Slide s(-420, 0, in(0)); constexpr float y = 190, h = 58; const float w = wideAt(y, h); slab(X0, y, w, h, on == 0); fitted(X0 + 44, y + 21, names[0], 16, 230, on == 0 ? kBright : kPale); fitted(X0 + w - 8, y + 19, name, 20, w - 320, kWhite, Plain, 'r'); }
         {
             const Slide s(-420, 0, in(1)); group(264, T("MODO")); constexpr float y = 290, h = 108; const float w = (edge(y + h) - X0 - 34 - 24) / 3;
             for (int k = 0; k < 3; ++k) { const float x = X0 + float(k) * (w + 12); const bool this1 = k == r.mode; if (this1) srpaint::slat(x, y, w, h, kV0, kV1, on == 1 ? kPure : kVl, on == 1 ? 3.0f : 2.0f, on == 1 ? Color{150, 70, 255, 235} : kNone); else slab(x, y, w, h); icon(modeIcon(k), x + w / 2 + 24, y + 40, 26, this1 ? kWhite : modeLight(k)); fitted(x + w / 2 + 6, y + 80, modeName(k), 15.5f, w - 26, kWhite, Plain, 'c'); }
         }
-        group(416, T("REGRAS")); const int lines = rows - 2; const float step = lines > 8 ? 57.0f : 64.0f, h = lines > 8 ? 49.0f : 55.0f;
+        group(416, T("REGRAS")); const int lines = rows - 2; const float step = lines > 9 ? 51.5f : 57.0f, h = lines > 9 ? 45.0f : 49.0f;
         for (int k = 2; k < rows; ++k)
         {
-            const Slide s(-420, 0, k == 10 ? 1.0f : in(k)); const float y = 442 + step * float(k - 2), w = wideAt(y, h), q = X0 + w - 158, m = y + h / 2; const bool this1 = k == on; slab(X0, y, w, h, this1); fitted(X0 + 40, m - 8.5f, names[k], 17, w - 350, this1 ? kWhite : kBright);
-            { const Slide n(this1 ? 22.0f * float(g_way) : 0.0f, 0, this1 ? chosen(0.14) : 1.0f); fitted(q, m - 9, k == 2 ? std::string(kTracks[r.track % 6]) : v[k], 18, 236, k == 9 ? (r.open == 0 ? kSun : r.open == 1 ? kLime : kSun) : kWhite, Plain, 'c'); } if (k != 10) { const float n = this1 ? 2.5f * float(std::sin(now() * 6.0)) : 0.0f; chevron(q - 138 - n, m, 8, kPure, true); chevron(q + 138 + n, m, 8); }
+            const Slide s(-420, 0, k == 11 ? 1.0f : in(k)); const float y = 442 + step * float(k - 2), w = wideAt(y, h), q = X0 + w - 158, m = y + h / 2; const bool this1 = k == on; slab(X0, y, w, h, this1); fitted(X0 + 40, m - 8.5f, names[k], 17, w - 350, this1 ? kWhite : kBright);
+            { const Slide n(this1 ? 22.0f * float(g_way) : 0.0f, 0, this1 ? chosen(0.14) : 1.0f); fitted(q, m - 9, k == 2 ? std::string(kTracks[r.track % srroom::kTrackKinds]) : v[k], 18, 236, k == 10 ? (r.open == 0 ? kSun : r.open == 1 ? kLime : kSun) : kWhite, Plain, 'c'); } if (k != 11) { const float n = this1 ? 2.5f * float(std::sin(now() * 6.0)) : 0.0f; chevron(q - 138 - n, m, 8, kPure, true); chevron(q + 138 + n, m, 8); }
         }
         {
             // The option that is chosen, by its name and what it is now, and what that means; beside it the track.
             const Slide s(0, 260, in(3)); const float t = since(other, 0.0, 0.26); card(838, 208, kSun); photo(r.track, 1046, 856, 306, 172); push(0, 0, t); photo(r.track, 1046, 856, 306, 172); pop(); box(1046, 856, 306, 172, kNone, kVl, 2); shape({{1046, 988}, {1352, 988}, {1352, 1028}, {1046, 1028}}, {8, 10, 20, 170}); { const Slide n(60.0f * float(side), 0, t); track(r.track, 1052, 950, 74); fitted(1134, 1000, kTracks[r.track], 18, 210, kWhite, Slanted, 'l', true); }
             static int told = -1; static std::string was; static double at = 0.0; const std::string is = v[on]; if (told != on || was != is) { told = on; was = is; at = now(); }
-            const float lit = since(at, 0.0, 0.22); fitted(1376, 856, names[on], 14.5f, 300, kSun, Slanted); static const int choices[] = {0, 3, 6, 6, 5, 4, 12, 2, 2, 3, 0}; const int of[] = {0, r.mode, r.track, r.route, r.laps, r.level, r.weather, r.physics, r.next, r.open, 0};
-            for (int k = 0; k < choices[on]; ++k) disc(1838 - 15.0f * float(choices[on] - 1 - k), 864, k == of[on] ? 5.5f : 3.5f, k == of[on] ? kSun : kFaint);
-            push(18.0f * (1.0f - lit), 0, lit); fitted(1376, 882, on == 2 ? std::string(kTracks[r.track % 6]) : is, 24, 460, kWhite, Slanted); { const std::string said = means(on, r); float cap = 16; const auto lines_ = [&](float c) { int n = 1; float x = 0; size_t i = 0; while (i <= said.size()) { size_t e = said.find(' ', i); if (e == std::string::npos) e = said.size(); const float w = srpaint::width(said.substr(i, e - i), c); if (x > 0 && x + c * 0.4f + w > 456) { ++n; x = w; } else x += (x > 0 ? c * 0.4f : 0) + w; i = e + 1; } return n; }; while (cap > 11 && lines_(cap) > (cap > 14 ? 4 : 5)) cap -= 0.5f; aside(1376, 922, said, cap, 462, cap * 1.62f, {226, 216, 250, 255}); } pop();
+            const float lit = since(at, 0.0, 0.22); fitted(1376, 856, names[on], 14.5f, 300, kSun, Slanted); static const int choices[] = {0, 3, 6, 6, 5, 4, 12, srsongs::kSongs + 2, 2, 2, 3, 0}; const int of[] = {0, r.mode, r.track, r.route, r.laps, r.level, skyOf(r.weather), r.music, r.physics, r.next, r.open, 0};
+            const bool out = r.track >= kFirstSpace; const int all_ = on == 2 ? srroom::kTrackKinds : on == 3 && out ? 2 : on == 6 && out ? 5 : choices[on], own_ = on == 3 && out ? int(r.route >= 3) : on == 6 && out ? airOf(r.weather) : of[on];
+            for (int k = 0; k < all_; ++k) disc(1838 - 15.0f * float(all_ - 1 - k), 864, k == own_ ? 5.5f : 3.5f, k == own_ ? kSun : kFaint);
+            push(18.0f * (1.0f - lit), 0, lit); fitted(1376, 882, on == 2 ? std::string(kTracks[r.track % srroom::kTrackKinds]) : is, 24, 460, kWhite, Slanted); { const std::string said = means(on, r); float cap = 16; const auto lines_ = [&](float c) { int n = 1; float x = 0; size_t i = 0; while (i <= said.size()) { size_t e = said.find(' ', i); if (e == std::string::npos) e = said.size(); const float w = srpaint::width(said.substr(i, e - i), c); if (x > 0 && x + c * 0.4f + w > 456) { ++n; x = w; } else x += (x > 0 ? c * 0.4f : 0) + w; i = e + 1; } return n; }; while (cap > 11 && lines_(cap) > (cap > 14 ? 4 : 5)) cap -= 0.5f; aside(1376, 922, said, cap, 462, cap * 1.62f, {226, 216, 250, 255}); } pop();
         }
-        live(); const bool writing = on == 0 || on == 10;
+        srsongs::listen(on == 7 && r.music >= 2 ? r.music - 1 : 0);
+        live(); const bool writing = on == 0 || on == 11;
         { const Slide s(0, 110, in(7)); float x = 56; x += button(x, 988, T("Voltar"), Back) + 20; if (writing) x += button(x, 988, T("Escrever"), Ok) + 20; button(x, 988, g_editing ? T("Salvar") : T("Criar sala"), writing ? Start : Ok); }
         if (hit(Back)) to(g_editing ? Screen::Room : Screen::Modes);
         else if (writing && hit(Ok)) { g_what = on == 0 ? What::RoomName : What::RoomPass; g_word = on == 0 ? g_roomName : g_roomPass; pick(Screen::Word) = 0; while (GetCharPressed() > 0) {} to(Screen::Word); }
         else if (hit(Ok) || (writing && hit(Start)))
         {
-            if (r.open == 2 && g_roomPass.size() < 3) { on = 10; g_selAt = now(); note(T("Escolha a senha da sala primeiro")); return; }
+            if (r.open == 2 && g_roomPass.size() < 3) { on = 11; g_selAt = now(); note(T("Escolha a senha da sala primeiro")); return; }
             if (g_editing) srroom::rules(g_rules, g_roomName, g_roomPass); else { g_car = -1; g_ready = false; g_quick = false; srroom::create(g_rules, g_roomName, g_roomPass, self()); }
             if (srroom::view().in) to(Screen::Room);
         }
@@ -652,7 +677,7 @@ namespace
         {
             const int i = top + k; if (i >= n) break; constexpr float h = 94; const float y = 212 + 107.0f * float(k), w = wideAt(y, h), r = X0 + w; const srroom::Found &f = all[size_t(i)]; const bool this1 = i == on, full = f.people >= 8; const int mode = f.rules.mode;
             const Slide s(-500, 0, std::min(in(1 + k), fresh("sala " + std::to_string(f.id), 0.32))); slab(X0, y, w, h, this1); icon(modeIcon(mode), X0 + 70, y + h / 2, 25, this1 ? kWhite : modeLight(mode));
-            const float z = fitted(X0 + 122, y + 24, roomName(f.name, f.host, f.quick), 20, w - 122 - 176 - (f.locked ? 40 : 0), kWhite); if (f.locked) lock(X0 + 122 + z + 14, y + 15, 32); fitted(X0 + 112, y + 60, std::string(modeName(mode)) + " \u00B7 " + kTracks[f.rules.track % 6] + " \u00B7 " + f.host, 13, w - 112 - 236, this1 ? kBright : kPale);
+            const float z = fitted(X0 + 122, y + 24, roomName(f.name, f.host, f.quick), 20, w - 122 - 176 - (f.locked ? 40 : 0), kWhite); if (f.locked) lock(X0 + 122 + z + 14, y + 15, 32); fitted(X0 + 112, y + 60, std::string(modeName(mode)) + " \u00B7 " + kTracks[f.rules.track % srroom::kTrackKinds] + " \u00B7 " + f.host, 13, w - 112 - 236, this1 ? kBright : kPale);
             for (int q = 0; q < 8; ++q) box(r - 148 + 15.0f * float(q), y + 24, 11, 20, q < f.people ? full ? kHot : kSun : Color{70, 60, 120, 255}, kNone, 0, 2);
             const Color b = bars(r - 94, y + 57, f.ping, 18); text(r - 18, y + 61, f.ping < 0 ? "..." : number(f.ping), 13, b, Plain, 'r'); text(r - 108, y + 60, number(f.people) + "/8", 14.5f, kWhite, Plain, 'r'); pill(r - 156, y + 52, full ? T("Cheia") : f.racing ? T("Correndo") : f.locked ? T("Com senha") : T("Aberta"), full ? kHot : f.racing ? kSky : f.locked ? kSun : kLime, 'r', 11.5f, 120);
         }
@@ -665,7 +690,7 @@ namespace
         else
         {
             const Slide s(0, 200, in(4)); const srroom::Found &f = all[size_t(on)]; const float x = card(872, 174, modeLight(f.rules.mode)), t = chosen(0.24); push(30 * (1.0f - t), 0, t); photo(f.rules.track, x - 4, 890, 246, 138); box(x - 4, 890, 246, 138, kNone, kVl, 2); track(f.rules.track, x, 966, 62); const float q = x + 268, w = 1846 - q; const srroom::Rules &r = f.rules;
-            fitted(q, 890, roomName(f.name, f.host, f.quick), 23, w, kWhite); fitted(q, 926, std::string(modeName(r.mode)) + " \u00B7 " + kTracks[r.track % 6] + " \u00B7 " + kRoutes[r.route % 6], 15.5f, w, kPale); fitted(q, 953, (r.mode == srroom::kSurvival ? std::string(T("Sem voltas")) : F(r.laps % 5 ? "{0} voltas" : "{0} volta", r.laps % 5 + 1)) + " \u00B7 " + F("Categ. {0}", r.level % 4 + 1) + " \u00B7 " + kWeathers[r.weather % 12], 15.5f, w, kPale); fitted(q, 980, std::string(T("F\u00EDsica")) + ": " + (r.physics ? T("Original") : T("Melhorada")), 15.5f, w, kPale);
+            fitted(q, 890, roomName(f.name, f.host, f.quick), 23, w, kWhite); fitted(q, 926, std::string(modeName(r.mode)) + " \u00B7 " + kTracks[r.track % srroom::kTrackKinds] + " \u00B7 " + routeOf(r.track, r.route), 15.5f, w, kPale); fitted(q, 953, (r.mode == srroom::kSurvival ? std::string(T("Sem voltas")) : F(r.laps % 5 ? "{0} voltas" : "{0} volta", r.laps % 5 + 1)) + " \u00B7 " + F("Categ. {0}", r.level % 4 + 1) + " \u00B7 " + weatherOf(r.track, r.weather), 15.5f, w, kPale); fitted(q, 980, std::string(T("F\u00EDsica")) + ": " + (r.physics ? T("Original") : T("Melhorada")), 15.5f, w, kPale);
             fitted(q, 1011, f.people >= 8 ? T("Essa sala est\u00E1 cheia.") : f.locked ? T("Essa sala pede senha.") : f.racing ? T("Est\u00E3o correndo: voc\u00EA espera na sala.") : T("Pode entrar!"), 16.5f, w, f.people >= 8 ? kHot : f.locked || f.racing ? kSun : kLime); pop();
         }
         { const Slide s(0, 110, in(7)); float x = 56; x += button(x, 988, T("Voltar"), Back) + 14; if (n) x += button(x, 988, T("Entrar"), Ok) + 14; button(x, 988, T("Criar sala"), Square); }
@@ -784,7 +809,7 @@ namespace
             if (k >= people) { srpaint::slat(x, y, w, h, kEmpty0, kEmpty1, kEmptyLine); fitted(x + w / 2 + 20, y + 42, T("Vaga aberta"), 17, w - 70, kPale, Plain, 'c'); fitted(x + w / 2 + 10, y + 76, T("Bot, se ningu\u00E9m vier"), 13, w - 60, kFaint, Plain, 'c'); continue; }
             const bool mine = k == 0; const srroom::Seat *const one = v.in ? &v.seats[who[size_t(k)]] : nullptr; const std::string nick = mine ? g_nick : one->nick; srpaint::slat(x, y, w, h, kD0, {60, 40, 120, 255}, mine ? kSun : kLn, mine ? 3.0f : 2.0f);
             if (one && one->car >= 0) srgarage::show(20 + k, one->car, one->paint, srgarage::Small, 0, x + w - 172, y + 40, 180, 101);
-            visage(looks(nick, mine ? g_face : one->face), x + 40, y + 16, 60); fitted(x + 112, y + 30, nick, 18, w - 100, kWhite, Slanted); const int ping = one && !(mine && v.host) ? one->ping : -1; if (ping >= 0) { const Color c = bars(x + 38, y + 88, ping, 22); text(x + 84, y + 94, number(ping) + " ms", 14, c); } else fitted(x + 38, y + 94, mine ? T("Voc\u00EA") : "...", 14, w - 70, kPale);
+            visage(looks(nick, mine ? g_face : one->face), x + 40, y + 16, 60); fitted(x + 112, y + 30, nick, 18, w - 100, kWhite, Slanted); if (const uint32_t called = mine ? g_title : one->title; opened(called).which > 0) titled(x + 106, y + 56, called, 13.5f, w - 92); const int ping = one && !(mine && v.host) ? one->ping : -1; if (ping >= 0) { const Color c = bars(x + 38, y + 88, ping, 22); text(x + 84, y + 94, number(ping) + " ms", 14, c); } else fitted(x + 38, y + 94, mine ? T("Voc\u00EA") : "...", 14, w - 70, kPale);
         }
         corner(F("{0} de {1}", people, 8), T("Quem faltar vira bot."));
         {
@@ -906,7 +931,7 @@ namespace
         dotMe(); dotsOfRoom(); stage(sight(VRoom));
         banner(v.quick ? std::string(T("PARTIDA ABERTA")) : roomName(v.name, v.keeper >= 0 ? v.seats[v.keeper].nick : g_nick), {}, number(int(order.size())) + "/8");
         {
-            const Slide s(-240, 0, in(0)); const std::string sep = " \u00B7 "; fitted(252, 137, std::string(modeName(r.mode)) + sep + kTracks[r.track % 6] + sep + kRoutes[r.route % 6] + sep + (r.mode == srroom::kSurvival ? std::string(T("Sem voltas")) : F(r.laps ? "{0} voltas" : "{0} volta", r.laps + 1)) + sep + F("Categ. {0}", r.level + 1) + sep + kWeathers[r.weather % 12] + (r.physics ? sep + T("F\u00EDsica") + ": " + T("Original") : std::string()), 15, edge(150) - 296, kPale);
+            const Slide s(-240, 0, in(0)); const std::string sep = " \u00B7 "; fitted(252, 137, std::string(modeName(r.mode)) + sep + kTracks[r.track % srroom::kTrackKinds] + sep + routeOf(r.track, r.route) + sep + (r.mode == srroom::kSurvival ? std::string(T("Sem voltas")) : F(r.laps ? "{0} voltas" : "{0} volta", r.laps + 1)) + sep + F("Categ. {0}", r.level + 1) + sep + weatherOf(r.track, r.weather) + (r.physics ? sep + T("F\u00EDsica") + ": " + T("Original") : std::string()) + (r.music ? sep + songOf(r.music) : std::string()), 15, edge(150) - 296, kPale);
             if (!points.empty()) fitted(244, 162, points, 14, edge(176) - 288, kSun); else if (v.keeper >= 0) fitted(244, 162, !v.host ? F("{0} \u00E9 o dono: escolhe pista, voltas e clima", v.seats[v.keeper].nick) : std::string(v.quick ? T("Voc\u00EA \u00E9 o dono: escolhe pista, voltas e clima") : T("Voc\u00EA \u00E9 o dono: escolhe pista, voltas e clima, e pode tirar algu\u00E9m da sala")), 13, edge(176) - 288, kFaint);
         }
         int count; const Pilot *const all = pilots(count); row = std::clamp(row, 0, std::min(7, int(order.size())));
@@ -923,7 +948,7 @@ namespace
             if (this1) slab(X0, y, w, h, true); else srpaint::slat(X0, y, w, h, kD0, mine ? Color{66, 38, 128, 255} : kD1, mine ? kSun : kLn, mine ? 3.0f : 2.0f);
             const float carAt = q - 262; if (s.car >= 0) srgarage::show(20 + k, s.car, s.paint, srgarage::Small, 0, carAt, y - 3, 158, 88); else { disc(carAt + 88, y + h / 2, 21, {24, 22, 52, 255}, kFine, 2); text(carAt + 88, y + h / 2 - 9, "?", 18, kFaint, Plain, 'c'); }
             visage(looks(s.nick, s.face), X0 + 32, y + 12, 61); { const Mute *const m = mine ? nullptr : muteOf(s.nick); disc(X0 + 90, y + 66, 13, {16, 15, 40, 255}, kFine, 1.5f); voice(X0 + 90, y + 66, mine ? !speaks() ? srpaint::Off : srvoice::speaking() ? srpaint::Talking : srpaint::Quiet : m && m->voice ? srpaint::Muted : srvoice::talks(i) ? srpaint::Talking : srvoice::hasMic(i) ? srpaint::Quiet : srpaint::Off, 8.5f); }
-            fitted(X0 + 118, y + 20, s.nick, 18, carAt - X0 - 122, kWhite, Slanted); float x = X0 + 110; if (owner) x += pill(x, y + 47, T("Dono da sala"), kSun, 'l', 11.5f, 150) + 10; fitted(x, y + 54, s.car < 0 ? T("Escolhendo...") : modelOf(s.car, s.paint).c_str(), 13, carAt + 26 - x, this1 ? kBright : kPale);
+            const bool named = opened(s.title).which > 0; const float foot = named ? 5.0f : 0.0f; fitted(X0 + 118, y + (named ? 10.0f : 20.0f), s.nick, 18, carAt - X0 - 122, kWhite, Slanted); if (named) titled(X0 + 112, y + 34, s.title, 13.5f, carAt - X0 - 100); float x = X0 + 110; if (owner) x += pill(x, y + 47 + foot, T("Dono da sala"), kSun, 'l', 11.5f, 150) + 10; fitted(x, y + 54 + foot, s.car < 0 ? T("Escolhendo...") : modelOf(s.car, s.paint).c_str(), 13, carAt + 26 - x, this1 ? kBright : kPale);
             const char *const state = s.stuck() ? T("Travou") : s.busy() ? T("Correndo") : s.ready() ? T("Pronto") : s.car < 0 ? T("Falta o carro") : mine && !g_again ? T("Falta voc\u00EA") : T("Esperando"); pill(q + 2, y + 12, state, s.stuck() ? kHot : s.busy() ? kSky : s.ready() ? kLime : kSun, 'r', 12.5f, 122);
             if (s.ready() && !s.busy()) { const float t = fresh("pronto " + s.nick, 0.30); if (t < 1.0f) { push(0, 0, 1.0f - t, 1.0f + 0.8f * t, q - 40, y + 26); box(q - 80, y + 12, 80, 28, kNone, kLime, 2.5f, 6); pop(); } } else forget("pronto " + s.nick);
             const int ping = mine && v.host ? 0 : owner ? v.seats[v.me].ping : s.ping; if (!(mine && v.host)) { const std::string ms = ping < 0 ? "..." : number(ping) + " ms"; const Color c = bars(q - 10 - srpaint::width(ms, 13) - 44, y + 52, ping, 19); text(q - 10, y + 57, ms, 13, c, Plain, 'r'); }
@@ -1119,7 +1144,7 @@ namespace
         const srpeople::Person *friend_ = nullptr; for (const auto &p : srpeople::around()) if (p.nick == g_person && (p.room == srroom::id() || !friend_)) friend_ = &p;
         Mute now_; if (const Mute *const m = muteOf(g_person)) now_ = *m; now_.nick = g_person;
         sala(v, true); dim(130); const Pop window; popup(600, 170, 860, 780, T("OP\u00C7\u00D5ES DO JOGADOR"));
-        int count; const Pilot *all = pilots(count); visage(looks(who->nick, who->face), 648, 290, 98); text(770, 300, who->nick, 34, kWhite, Slanted); text(770, 354, who->car >= 0 ? all[who->car].model + " \u00B7 " + all[who->car].name : std::string(T("Escolhendo o carro")), 18, kGrey);
+        int count; const Pilot *all = pilots(count); visage(looks(who->nick, who->face), 648, 290, 98); const float title = opened(who->title).which ? 12.0f : 0.0f; text(770, 300 - title, who->nick, 34, kWhite, Slanted); if (title > 0) titled(766, 336, who->title, 19, 640); text(770, 354 + title, who->car >= 0 ? all[who->car].model + " \u00B7 " + all[who->car].name : std::string(T("Escolhendo o carro")), 18, kGrey);
         text(650, 420, T("O que voc\u00EA quer mutar?"), 22);
         const char *const names[] = {T("Nada"), T("S\u00F3 a voz"), T("S\u00F3 o chat"), T("Voz e chat")}; const int set = int(now_.voice) + 2 * int(now_.chat);
         if (!part) { if (hit(Left) || hit(Right)) on ^= 1; if (hit(Down)) { if (on < 2) on += 2; else part = 1; } if (hit(Up) && on > 1) on -= 2; }
@@ -1219,14 +1244,14 @@ namespace
         const Color pale{206, 196, 236, 255};
         if (points && g_raceRound == srroom::kRounds && v.nextIn >= 0.0f) { const auto &r = v.table[0]; star(250, 190, 19, kGold); fit(284, 176, F("{0} \u00E9 o campe\u00E3o!", r.person ? r.nick : r.car >= 0 && r.car < count ? all[r.car].name : std::string("...")), 27, 640, kGold); }
         else if (fight.on && !fight.done) { const int left = int(std::ceil(fight.left)); char t[12]; std::snprintf(t, sizeof t, "%d:%02d", left / 60, left % 60); fit(230, 178, F("Restam {0} carros", fight.alive) + " \u00B7 " + F("acaba em {0}", t), 20, 700, kGold); }
-        else if (fight.on) { const auto &c = fight.cars[order[0]]; fit(230, 178, F("{0} venceu!", nameOf(c)) + " \u00B7 " + kTracks[g_raceRules.track % 6] + " \u00B7 " + crowd(people), 20, 700, kGold); }
-        else fit(230, 178, (g_raceRound > 0 ? F("Corrida {0} de {1}", g_raceRound, srroom::kRounds) : std::string(T("Corrida r\u00E1pida"))) + " \u00B7 " + kTracks[g_raceRules.track % 6] + " \u00B7 " + crowd(people), 20, 700, pale);
+        else if (fight.on) { const auto &c = fight.cars[order[0]]; fit(230, 178, F("{0} venceu!", nameOf(c)) + " \u00B7 " + kTracks[g_raceRules.track % srroom::kTrackKinds] + " \u00B7 " + crowd(people), 20, 700, kGold); }
+        else fit(230, 178, (g_raceRound > 0 ? F("Corrida {0} de {1}", g_raceRound, srroom::kRounds) : std::string(T("Corrida r\u00E1pida"))) + " \u00B7 " + kTracks[g_raceRules.track % srroom::kTrackKinds] + " \u00B7 " + crowd(people), 20, 700, pale);
         box(230, 222, 1460, 3, kPurple);
         if (v.in && (v.nextTrack >= 0 || v.phase == srroom::Phase::Waiting || v.rules.next == 1)) // drawn already
         {
-            const int t = v.nextTrack >= 0 ? v.nextTrack : v.rules.track % 6, way = v.nextTrack >= 0 ? v.nextRoute : v.rules.route % 6; const float come = since(g_sceneAt, 0.9, 0.35); const Slide drawn(260, 0, come);
-            photo(t, 1514, 92, 176, 99); box(1514, 92, 176, 99, kNone, kLilac, 2); text(1492, 100, T("PR\u00D3XIMA PISTA"), 16, kGold, Slanted, 'r'); text(1492, 128, kTracks[t], 28, kWhite, Slanted, 'r'); text(1492, 172, kRoutes[way], 17, pale, Plain, 'r');
-            const float clock = 1492 - std::max({srpaint::width(kTracks[t], 28, Slanted), srpaint::width(T("PR\u00D3XIMA PISTA"), 16, Slanted), srpaint::width(kRoutes[way], 17)}) - 74; // clear of the longest name
+            const int t = v.nextTrack >= 0 ? v.nextTrack : v.rules.track % srroom::kTrackKinds, way = v.nextTrack >= 0 ? v.nextRoute : v.rules.route % 6; const float come = since(g_sceneAt, 0.9, 0.35); const Slide drawn(260, 0, come);
+            photo(t, 1514, 92, 176, 99); box(1514, 92, 176, 99, kNone, kLilac, 2); text(1492, 100, T("PR\u00D3XIMA PISTA"), 16, kGold, Slanted, 'r'); text(1492, 128, kTracks[t], 28, kWhite, Slanted, 'r'); text(1492, 172, routeOf(t, way), 17, pale, Plain, 'r');
+            const float clock = 1492 - std::max({srpaint::width(kTracks[t], 28, Slanted), srpaint::width(T("PR\u00D3XIMA PISTA"), 16, Slanted), srpaint::width(routeOf(t, way), 17)}) - 74; // clear of the longest name
             if (!fight.on || fight.done) rests(clock, 142, clock - 58, 132, 'r');
         }
         const auto colour = [&](int k) { return k == 0 ? kGold : k == 1 ? Color{214, 220, 232, 255} : k == 2 ? Color{222, 146, 88, 255} : kPure; };
@@ -1308,7 +1333,7 @@ namespace
         case srpeople::Menus: return T("No menu");
         case srpeople::Alone: return T("Correndo sozinho");
         case srpeople::InRoom: return p.open == 0 ? T("Partida privada") : p.open == 2 ? T("Sala com senha") : std::string(T("Na sala")) + " \u00B7 " + number(p.people) + "/8";
-        case srpeople::Racing: return p.open == 0 ? T("Partida privada") : std::string(T("Correndo")) + " \u00B7 " + kTracks[p.track % 6];
+        case srpeople::Racing: return p.open == 0 ? T("Partida privada") : std::string(T("Correndo")) + " \u00B7 " + kTracks[p.track % srroom::kTrackKinds];
         default: return T("Fora do ar");
         }
     }
@@ -1467,7 +1492,7 @@ namespace
         const float beat = race ? 1.0f + 0.03f * float(std::sin(now() * 5.0)) : 1.0f; push(0, 0, 1.0f, beat, 660, 456); visage(looks(e.who.nick, e.who.face), 590, 386, 140); pop();
         float cap = 34; while (cap > 18 && srpaint::width(e.who.nick, cap, Slanted) > 560) cap -= 1; text(764, 396, e.who.nick, cap, kWhite, Slanted); text(764, 450, race ? T("te chamou para a partida!") : T("quer ser seu amigo."), 23, kWhite);
         const int left = std::max(0, int(60.0 - (now() - e.at)));
-        if (race) { const std::string sala = roomName(e.who.name, e.who.nick); text(764, 494, sala + " \u00B7 " + kTracks[e.who.track % 6] + " \u00B7 " + number(e.who.people) + "/8", 16, {206, 196, 236, 255}); text(960, 676, srroom::view().in ? T("Se aceitar, voc\u00EA sai da sala em que est\u00E1.") : F("O convite vale por mais {0} s", left), 15, kGrey, Plain, 'c'); }
+        if (race) { const std::string sala = roomName(e.who.name, e.who.nick); text(764, 494, sala + " \u00B7 " + kTracks[e.who.track % srroom::kTrackKinds] + " \u00B7 " + number(e.who.people) + "/8", 16, {206, 196, 236, 255}); text(960, 676, srroom::view().in ? T("Se aceitar, voc\u00EA sai da sala em que est\u00E1.") : F("O convite vale por mais {0} s", left), 15, kGrey, Plain, 'c'); }
         const bool early = now() - g_popAt < 0.6; // what was about to be pressed for the screen behind is not an answer
         if (!early && (hit(Left) || hit(Right) || hit(Up) || hit(Down))) on ^= 1;
         const char *const names[] = {T("Aceitar"), T("Agora n\u00E3o")}; for (int k = 0; k < 2; ++k) { const float x = 590 + 380.0f * k; const bool this1 = k == on; plate(x, 566, 350, 72, this1 ? (k ? kPurple : Color{30, 132, 70, 255}) : kSoft, this1 ? kPure : kEdge, 0.3f); text(x + 182, 591, names[k], 24, kWhite, Plain, 'c'); }
@@ -1482,7 +1507,7 @@ namespace
         const srroom::View &v = srroom::view(); const Step s = g_step; srpeople::Self me; me.nick = g_nick; me.face = g_face; if (g_land) me.land = srlands::mine();
         if (v.in)
         {
-            const bool racing = v.phase == srroom::Phase::Racing; me.state = racing && (v.racers & (1u << v.me)) ? srpeople::Racing : srpeople::InRoom; me.open = v.rules.open % 3; me.track = v.rules.track % 6; for (const auto &one : v.seats) me.people += one.used;
+            const bool racing = v.phase == srroom::Phase::Racing; me.state = racing && (v.racers & (1u << v.me)) ? srpeople::Racing : srpeople::InRoom; me.open = v.rules.open % 3; me.track = v.rules.track % srroom::kTrackKinds; for (const auto &one : v.seats) me.people += one.used;
             me.free = !racing || v.open != 0; me.room = srroom::id(); me.keeper = srroom::keeper(); me.name = v.in && v.name.empty() && !v.host ? F("Sala de {0}", v.seats[v.keeper].nick) : v.name; me.code = v.code;
         }
         else me.state = s == Step::Off && srRacing() ? srpeople::Alone : srpeople::Menus;
@@ -1546,6 +1571,17 @@ namespace
         text(x + 86, y + 12, T("RESTAM"), 15, {255, 96, 92, 255}, Slanted, 'c'); static int seen = 8; static double at = -9.0; if (seen != f.alive) { seen = f.alive; at = now(); }
         const float beat = 1.0f + 0.35f * (1.0f - since(at, 0.0, 0.4)); push(0, 0, 1.0f, beat, x + 86, y + 52); { const float w = srpaint::width(number(f.alive), 38, Slanted) + srpaint::width("/8", 22, Slanted) + 4; const float n = text(x + 86 - w / 2, y + 34, number(f.alive), 38, kWhite, Slanted); text(x + 86 - w / 2 + n + 4, y + 48, "/8", 22, {190, 180, 220, 255}, Slanted); } pop();
         box(x + 14, y + 82, 144, 2, {90, 98, 124, 255}); text(x + 86, y + 93, number(f.mine >= 0 ? f.cars[f.mine].broke : 0) + " KO", 18, {255, 170, 40, 255}, Slanted, 'c');
+    }
+    // Round the black hole: what is about to happen to my car.
+    bool holeSpeaks() { return srspace::pulled() > 0.02f || srspace::raining() || srspace::floating(); }
+    void hole()
+    {
+        static double rainAt = -99.0, floatAt = -99.0; static bool rained = false, floated = false; const bool rains = srspace::raining(), floats = srspace::floating(); const float pull = srspace::pulled();
+        if (rains && !rained) rainAt = now(); rained = rains; if (floats && !floated) floatAt = now(); floated = floats;
+        const auto sign_ = [&](const char *big, const char *more, Color c, float seen, float beat) { const float w = std::max(srpaint::width(big, 34, Slanted), srpaint::width(more, 19)) + 110; const auto a = [&](Color k) { k.a = static_cast<unsigned char>(float(k.a) * seen); return k; }; box(960 - w / 2, 236, w, 98, a({14, 11, 26, 225}), a(c), 2.4f, 14); push(0, 0, 1.0f, beat, 960, 270); text(960, 250, big, 34, a(c), Slanted, 'c'); pop(); text(960, 297, more, 19, a(kWhite), Plain, 'c'); };
+        if (pull > 0.02f) { if (pull < 1.0f) sign_(T("O BURACO NEGRO EST\u00C1 TE PUXANDO"), T("Acelere para escapar!"), {255, 84, 60, 255}, std::min(1.0f, pull * 6.0f), 1.0f + (0.03f + 0.05f * pull) * float(std::sin(now() * (8.0 + 10.0 * pull)))); return; }
+        if (const double t = now() - rainAt; rains && t < 4.2) { sign_(T("CHUVA DE ASTEROIDES"), T("Desvie dos c\u00EDrculos vermelhos na pista"), {255, 150, 40, 255}, float(std::clamp(std::min(t * 5.0, (4.2 - t) * 3.0), 0.0, 1.0)), 1.0f); return; }
+        if (const double t = now() - floatAt; floats && t < 3.4) sign_(T("SEM GRAVIDADE"), T("Passe por dentro dos aros para ganhar velocidade"), {96, 206, 255, 255}, float(std::clamp(std::min(t * 5.0, (3.4 - t) * 3.0), 0.0, 1.0)), 1.0f);
     }
     void notes()
     {
@@ -1651,7 +1687,7 @@ namespace
         if (sronline::taking()) return;
         if (g_raceRules.mode == srroom::kSurvival) tell(myLooks(), T("SOBREVIV\u00CANCIA"), std::string(T("Quem explode est\u00E1 fora. O \u00FAltimo carro inteiro vence.")) + "|" + T("As batidas machucam mais a cada minuto"), true);
         else if (g_raceRound == srroom::kRounds) tell(myLooks(), T("\u00DALTIMA CORRIDA DO CAMPEONATO"), std::string(T("O total das quatro corridas decide o campe\u00E3o")) + "|" + championship(srroom::view()), true);
-        else if (g_raceRound > 0) tell(myLooks(), F("CAMPEONATO: CORRIDA {0} DE {1}", g_raceRound, srroom::kRounds), std::string(T("Pontos por chegada: 14, 10, 7, 5, 4, 2, 1 e 0.")) + "|" + std::string(kTracks[g_raceRules.track % 6]) + " \u00B7 " + kRoutes[g_raceRules.route % 6], true);
+        else if (g_raceRound > 0) tell(myLooks(), F("CAMPEONATO: CORRIDA {0} DE {1}", g_raceRound, srroom::kRounds), std::string(T("Pontos por chegada: 14, 10, 7, 5, 4, 2, 1 e 0.")) + "|" + std::string(kTracks[g_raceRules.track % srroom::kTrackKinds]) + " \u00B7 " + routeOf(g_raceRules.track, g_raceRules.route), true);
     }
     // Who breaks whom.
     void fighting()
@@ -1701,6 +1737,7 @@ namespace
     void leaves(int width, int height, Scene next) { srpaint::keep(width, height); g_wipeAt = g_sceneAt = now(); g_wipeRed = next == SPilot || next == SNone; g_wipeInk = kNone; g_seenAt.clear(); }
     void wiping() { if (const double t = (now() - g_wipeAt) / 0.36; t >= 0.0 && t < 1.0) wipe(float(t), g_wipeInk.a ? g_wipeInk : g_wipeRed ? kRed : kPurple); }
 #include "sr_lobby_menus.inl"
+#include "sr_lobby_fresh.inl"
     int g_drawn = -1, g_drawnWho = -1; bool g_drawnNew = false; // the car of the loading screen, and whose (-1: of the game's own driver); that driver has the other version of it, there and in the race
     void draw() // by the room's own dice: the same for everybody
     {
@@ -1727,14 +1764,15 @@ namespace
         for (int i = 0; i < 8; ++i) g_names[i] = {v.seats[i].nick, v.seats[i].face};
         int count; const Pilot *all = pilots(count);
         g_raceRound = v.rules.mode == srroom::kChampionship ? std::clamp(v.round, 1, srroom::kRounds) : 0; g_fell = 0; sronline::survival(v.rules.mode == srroom::kSurvival);
-        { std::vector<std::string> same; for (const auto &r : v.table) if (g_raceRound > 1 && !r.person && r.car >= 0 && r.car < count) same.push_back(all[r.car].car); sronline::bots(same); } // the drivers of the championship stay
+        { std::vector<std::string> same; for (const auto &r : v.table) if (g_raceRound > 1 && !r.person && r.car >= 0 && r.car < count) same.push_back(all[r.car].car); if (const char *t = std::getenv("SR_TESTBOTS")) { std::string one; for (const char *c = t;; ++c) if (*c == ',' || !*c) { if (!one.empty()) same.push_back(one); one.clear(); if (!*c) break; } else one += *c; } sronline::bots(same); } // the drivers of the championship stay
         const int car = v.seats[v.me].car;
         static const char *const ways[] = {"short", "medium", "long"};
         char text[200]; // (SRG is made by the menu's own line, see online/item.py)
         std::snprintf(text, sizeof text, "SRG(%d,%d,'t%02d','%s','%s','%s');",
-                      v.rules.level % 4 + 1, v.rules.mode == srroom::kSurvival ? 5 : v.rules.laps % 5 + 1, v.rules.track % 6 + 1, ways[v.rules.route % 3], v.rules.route % 6 >= 3 ? "reverse" : "forward", all[std::clamp(car, 0, count - 1)].car.c_str());
+                      v.rules.level % 4 + 1, v.rules.mode == srroom::kSurvival ? 5 : v.rules.laps % 5 + 1, v.rules.track % srroom::kTrackKinds + 1, ways[v.rules.route % 3], v.rules.route % 6 >= 3 ? "reverse" : "forward", all[std::clamp(car, 0, count - 1)].car.c_str());
+        { uint32_t dice = v.dice * 2246822519u + v.race * 3266489917u; dice ^= dice >> 13; srsongs::race(v.rules.music == 1 ? 1 + int(dice % uint32_t(srsongs::kSongs)) : std::max(0, int(v.rules.music) - 1)); } // the same for all of the room
         g_original = v.rules.physics != 0; srmods::physics(!g_original);
-        { std::lock_guard<std::mutex> hold(g_lock); g_go = text; g_weather = kWeatherIds[v.rules.weather % 12]; }
+        { std::lock_guard<std::mutex> hold(g_lock); g_go = text; g_weather = v.rules.track >= kFirstSpace ? kAirIds[airOf(v.rules.weather)] : kWeatherIds[skyOf(v.rules.weather)]; }
         sronline::race(v.me, srroom::others(), v.race, v.dice, late ? &places : nullptr);
         { std::array<std::string, 8> cars; for (int i = 0; i < 8; ++i) if ((v.racers & (1u << i)) && v.seats[i].car >= 0 && v.seats[i].car < count) cars[size_t(i)] = all[v.seats[i].car].car; sronline::chosen(cars); }
         g_step = Step::Going;
@@ -1743,11 +1781,11 @@ namespace
 
 namespace srlobby
 {
-bool covers() { const Step s = g_step; return s == Step::Menu || s == Step::Going || s == Step::Done || s == Step::Leaving || s == Step::Returning || g_raceMenu || g_versions; }
+bool covers() { const Step s = g_step; return s == Step::Menu || s == Step::Going || s == Step::Done || s == Step::Leaving || s == Step::Returning || g_raceMenu || g_versions || g_fresh; }
 bool racing() { const Step s = g_step; return s == Step::Racing || s == Step::Loading; }
 bool finished() { const Step s = g_step; return s == Step::Done || s == Step::Leaving || s == Step::Returning; }
 int step() { return static_cast<int>(g_step.load()); }
-bool quiet(bool anything) { if (g_release && !anything) g_release = false; return g_release; }
+bool closed() { return g_release.exchange(false); }
 bool idle() { return g_step != Step::Off; }
 std::string weather(const std::string &own) { if (g_step == Step::Off || g_step == Step::Menu) return own; std::lock_guard<std::mutex> hold(g_lock); return g_weather.empty() ? own : g_weather; }
 bool better(bool own) { const Step s = g_step; return s == Step::Off || s == Step::Menu ? own : !g_original; }
@@ -1759,13 +1797,13 @@ unsigned press()
     if (s == Step::Leaving) return g_fromRace ? 0x0008u : 0x4000u;
     return 0u;
 }
-void advice(uint8_t *rdram, uint32_t window, uint32_t words, bool more) { const char *const t = reinterpret_cast<const char *>(rdram + (words & 0x3FFFFFFu)); g_adviser = window & 0x3FFFFFFu; if (!more) g_adviceDrawn = false; else if (std::strstr(t, "Image=") || std::strstr(t, "Animation=")) g_adviceDrawn = true; if (std::getenv("SR_SCRIPTS")) std::fprintf(stderr, "[advice] %x %d %.200s\n", window, int(more), t); }
-void told(uint8_t *rdram, uint32_t where) { const char *const t = reinterpret_cast<const char *>(rdram + (where & 0x3FFFFFFu)); if (std::strncmp(t, "--SR", 4) == 0) hears(std::string_view(t + 2, strnlen(t + 2, 4000))); }
+void advice(uint8_t *rdram, uint32_t window, uint32_t words, bool more) { const char *const t = reinterpret_cast<const char *>(rdram + (words & 0x7FFFFFFu)); g_adviser = window & 0x7FFFFFFu; if (!more) g_adviceDrawn = false; else if (std::strstr(t, "Image=") || std::strstr(t, "Animation=")) g_adviceDrawn = true; if (std::getenv("SR_SCRIPTS")) std::fprintf(stderr, "[advice] %x %d %.200s\n", window, int(more), t); }
+void told(uint8_t *rdram, uint32_t where) { const char *const t = reinterpret_cast<const char *>(rdram + (where & 0x7FFFFFFu)); if (std::strncmp(t, "--SR", 4) == 0) hears(std::string_view(t + 2, strnlen(t + 2, 4000))); }
 void demo() { std::lock_guard<std::mutex> hold(g_placeLock); g_place.window.clear(); } // the game shows itself: its own pictures
 void script(uint8_t *rdram, uint32_t where)
 {
     srwords::memory(rdram);
-    char *text = reinterpret_cast<char *>(rdram + (where & 0x3FFFFFFu));
+    char *text = reinterpret_cast<char *>(rdram + (where & 0x7FFFFFFu));
     const size_t size = strnlen(text, 6000);
     const std::string_view given(text, size);
     const auto has = [&](const char *t) { return given.find(t) != std::string_view::npos; };
@@ -1782,13 +1820,13 @@ void script(uint8_t *rdram, uint32_t where)
     if (given.find("--[[@") != std::string_view::npos)
     {
         // The window is gone: what stands there now is something else.
-        const uint32_t w = g_adviser; const uint8_t *const s = rdram + w + 132; uint32_t far; std::memcpy(&far, s + 8, 4); const char *const id = reinterpret_cast<const char *>(s[0] & 1 ? rdram + (far & 0x3FFFFFFu) : s + 1);
+        const uint32_t w = g_adviser; const uint8_t *const s = rdram + w + 132; uint32_t far; std::memcpy(&far, s + 8, 4); const char *const id = reinterpret_cast<const char *>(s[0] & 1 ? rdram + (far & 0x7FFFFFFu) : s + 1);
         bool good = w && id[0] == '[' && strnlen(id, 150) < 150; for (size_t i = 0; good && id[i]; ++i) good = id[i] >= 32 && id[i] < 127; if (!good) { std::memset(text, ' ', size); return; }
     }
     if (const uint32_t w = g_adviser) for (int k = 0; k < 4; ++k) // the words the window with advice was given take the places kept for them
     {
         const char mark[] = {'-', '-', '[', '[', '@', char('0' + k), 0}; const size_t at = given.find(mark), end = at == std::string_view::npos ? at : given.find("]]", at); if (end == std::string_view::npos) continue;
-        static const uint32_t place[] = {372, 388, 404, 132}; const uint8_t *const s = rdram + w + place[k]; uint32_t far; std::memcpy(&far, s + 8, 4); const char *const id = reinterpret_cast<const char *>(s[0] & 1 ? rdram + (far & 0x3FFFFFFu) : s + 1);
+        static const uint32_t place[] = {372, 388, 404, 132}; const uint8_t *const s = rdram + w + place[k]; uint32_t far; std::memcpy(&far, s + 8, 4); const char *const id = reinterpret_cast<const char *>(s[0] & 1 ? rdram + (far & 0x7FFFFFFu) : s + 1);
         const std::string word = "'" + std::string(id, strnlen(id, 150)) + "'"; std::memset(text + at, ' ', end + 2 - at); if (word.size() <= end + 2 - at && word.find('\'', 1) == word.size() - 1) std::memcpy(text + at, word.data(), word.size()); else std::memcpy(text + at, "''", 2);
     }
     // The flags of the first screen: the one used last (or chosen in the launcher) is the one in the middle.
@@ -1898,17 +1936,18 @@ void draw(int width, int height)
     if (step == Step::Off)
     {
         // The game's own menu with its line ONLINE chosen: the big sign at the right.
-        static bool shown = false; const bool picked = g_picked;
+        static bool shown = false; const bool picked = g_picked && !srRaceOn(); // (not over the race the game shows when nobody touches the menu)
         if (picked && !shown) g_pickedAt = now();
         shown = picked;
         if (!ready()) return;
         if (static bool told = false; !told) { told = true; srmods::asks([](int car) -> int { const Step at = g_step; static const bool all8 = std::getenv("SR_ALLV2") != nullptr; /* tests: the cars of the machine too */ if (at != Step::Off && at != Step::Menu) return !all8 && (g_newerRaces.load() >> car & 1u) == 0 ? 0 : car == g_ownRaces.load() ? 1 : 2; int count = 0; const Pilot *const all = pilots(count); if (car >= count) return 0; const auto a = sronline::solo(); const bool two = srPlayers() >= 2; for (int n = 0; n < (two ? 2 : 1); ++n) if (_stricmp(a.cars[n].c_str(), all[car].car.c_str()) == 0) return !newerOf(car) ? 0 : two ? 2 : 1; /* each half of a divided screen shows both cars, at half the height: the lighter form, or the pictures come late */ return 0; }); }
-        if (g_skin == KCars && srcfg::get().modern) { const int by = g_byKeys; feel(false, false); g_byKeys = by; for (const Key k : {Left, Right}) if (g_versions && hit(k)) g_selAt = now(); if (!versionKeys() && hit(Version)) { const int car = castOf()[size_t(castAt(g_skinPlace.driver))]; if (srgarage::versions(car)) openVersions(car); } }
+        if (freshKeys()) g_versions = false;
+        else if (g_skin == KCars && srcfg::get().modern) { const int by = g_byKeys; feel(false, false); g_byKeys = by; for (const Key k : {Left, Right}) if (g_versions && hit(k)) g_selAt = now(); if (!versionKeys() && hit(Version)) { const int car = castOf()[size_t(castAt(g_skinPlace.driver))]; if (srgarage::versions(car)) openVersions(car); } }
         else { g_versions = false; g_hands = {}; }
-        part("before the skins"); const bool dressed_ = skins(width, height); part("skins");
+        part("before the skins"); const bool dressed_ = skins(width, height); part("skins"); if (g_fresh) { begin(width, height); freshPanel(); end(); }
         if (now() - g_wipeAt < 0.36) { begin(width, height); wiping(); end(); }
         if (g_people) meet(); // after the first visit people may still write and call
-        versions(); if (!g_news.empty()) { begin(width, height); news(); end(); }
+        versions(); if (!g_news.empty()) { begin(width, height); news(); end(); } if (holeSpeaks()) { begin(width, height); hole(); end(); }
         if (!picked || dressed_) return;
         begin(width, height); sign(float(std::clamp((now() - g_pickedAt) / 0.28, 0.0, 1.0)));
         end();
@@ -1959,7 +1998,7 @@ void draw(int width, int height)
         return;
     }
     part("before the screen"); begin(width, height); part("begin");
-    if (step == Step::Racing) { if (!g_raceMenu && sronline::stage() < 6) tags(width, height); part("tags"); hud(); part("hud"); whole(); part("whole"); talkers(rightEdge() - 54, sronline::fight().on ? 438.0f : 308.0f); news(); part("news"); if (sronline::taking()) { box(690, 960, 540, 54, {18, 21, 36, 225}, {120, 84, 214, 255}, 2, 10); text(960, 976, T("Um bot dirige at\u00E9 voc\u00EA assumir o carro"), 20, kWhite, Plain, 'c'); } if (srfall::still() > 12.0f) { dim(110); const Pop window; popup(560, 400, 800, 200, T("CORRIDA ONLINE"), kRed); text(960, 480, T("O jogo parou neste PC"), 30, kWhite, Plain, 'c'); text(960, 532, T("Feche e abra de novo. O registro ficou guardado."), 20, kGrey, Plain, 'c'); } else if (g_raceMenu) raceMenu(); else if (hit(Start)) { g_raceMenu = true; g_popAt = g_selAt = now(); } }
+    if (step == Step::Racing) { if (!g_raceMenu && sronline::stage() < 6) tags(width, height); part("tags"); hud(); part("hud"); whole(); part("whole"); talkers(rightEdge() - 54, sronline::fight().on ? 438.0f : 308.0f); if (holeSpeaks()) hole(); news(); part("news"); if (sronline::taking()) { box(690, 960, 540, 54, {18, 21, 36, 225}, {120, 84, 214, 255}, 2, 10); text(960, 976, T("Um bot dirige at\u00E9 voc\u00EA assumir o carro"), 20, kWhite, Plain, 'c'); } if (srfall::still() > 12.0f) { dim(110); const Pop window; popup(560, 400, 800, 200, T("CORRIDA ONLINE"), kRed); text(960, 480, T("O jogo parou neste PC"), 30, kWhite, Plain, 'c'); text(960, 532, T("Feche e abra de novo. O registro ficou guardado."), 20, kGrey, Plain, 'c'); } else if (g_raceMenu) raceMenu(); else if (hit(Start)) { g_raceMenu = true; g_popAt = g_selAt = now(); } }
     else if (step == Step::Done) { results(); talkers(1880, 40); }
     else if (step == Step::Going) { preparing(); talkers(1880, 40); }
     else
@@ -1973,6 +2012,7 @@ void draw(int width, int height)
         case Screen::Profile: profileScreen(); break;
         case Screen::Faces: facesScreen(); break;
         case Screen::Photo: photoScreen(); break;
+        case Screen::Title: titleScreen(); break;
         case Screen::Create: createScreen(); break;
         case Screen::Code: codeScreen(); break;
         case Screen::Search: searchScreen(); break;

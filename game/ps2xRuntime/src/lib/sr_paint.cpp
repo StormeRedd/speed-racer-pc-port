@@ -33,7 +33,7 @@ namespace
     Texture2D g_back{}, g_logo{}, g_faces{}, g_teams{}, g_tracks{}, g_lock{};
     Texture2D g_red{}, g_helmets{};
     // Big pictures (pilots 0.., cars 32.., tracks 64.., 71 the countdown, cars from the front 72..) are read by a thread of their own, so that the screen never waits.
-    struct Big { Texture2D picture{}; bool asked = false; double since = 0.0; } g_big[114]; std::atomic<bool> g_numbers{false};
+    struct Big { Texture2D picture{}; bool asked = false; double since = 0.0; } g_big[117]; std::atomic<bool> g_numbers{false};
     std::mutex g_bigLock; std::condition_variable g_bigCall; std::deque<int> g_bigAsked; std::deque<std::pair<int, Image>> g_bigDone; bool g_bigRuns = false;
     std::vector<Pilot> g_pilots;
     int g_state = 0; // 1 ready, -1 not there
@@ -61,8 +61,8 @@ static float g_top = 0.0f, g_low = 1080.0f;
         {
             int n;
             { std::unique_lock<std::mutex> hold(g_bigLock); g_bigCall.wait(hold, [] { return !g_bigAsked.empty(); }); n = g_bigAsked.front(); g_bigAsked.pop_front(); }
-            wchar_t name[40]; std::swprintf(name, 40, n < 32 ? L"piloto-%02d.png" : n < 64 ? L"carro-%02d.png" : n == 71 ? L"contagem.png" : n >= 72 ? L"frente-%02d.png" : L"pista-%d.png", n < 64 ? n % 32 : n >= 72 ? n - 72 : n - 63);
-            std::ifstream in(folder() / (n >= 104 ? kMenuFiles[n - 104] : name), std::ios::binary);
+            wchar_t name[40]; std::swprintf(name, 40, n < 32 ? L"piloto-%02d.png" : n < 64 ? L"carro-%02d.png" : n == 71 ? L"contagem.png" : n >= 114 ? L"pista-%d.png" : n >= 72 ? L"frente-%02d.png" : L"pista-%d.png", n < 64 ? n % 32 : n >= 114 ? n - 106 : n >= 72 ? n - 72 : n - 63);
+            std::ifstream in(folder() / (n >= 104 && n < 114 ? kMenuFiles[n - 104] : name), std::ios::binary);
             std::vector<unsigned char> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             Image image{}; if (!data.empty()) image = LoadImageFromMemory(".png", data.data(), int(data.size()));
             if (image.data) ImageMipmaps(&image);
@@ -194,9 +194,11 @@ static float g_top = 0.0f, g_low = 1080.0f;
         const Alphabet &a = g_letters[kind];
         const float k = cap / a.cap, gap = (kind == Plain ? 0.13f : -0.16f) * cap;
         float x = 0.0f, end = 0.0f, before = 0.0f; const Sign *last = nullptr;
-        for (size_t i = 0; i < words.size();)
+        bool twice = false;
+        for (size_t i = 0; i < words.size() || twice;)
         {
-            int c = next(words, i);
+            int c = twice ? 's' : next(words, i); twice = false;
+            if (c == 0xDF && !a.signs[0xDFu].has) { c = 's'; twice = true; } // the letters have no German sharp s: written as two, as is right when it is missing
             if (c == ' ' || c == 160) { x += 0.36f * cap * wide; last = nullptr; end = std::max(end, x); continue; }
             if (kind == Slanted && ((c >= 'a' && c <= 'z') || (c >= 0xE0 && c <= 0xFD && c != 0xF7))) c -= 32;
             float k1 = k; // the small letter after a number, as in 1º, stands high
@@ -387,6 +389,98 @@ void ring(float x, float y, float r, float thick, float from, float to, Color co
 }
 
 float width(const std::string &words, float cap, Letters kind, float wide) { return walk(words, cap, kind, usual(kind, wide), [](const Sign &, float, float) {}); }
+// Every letter with its own four colours, over its light and its shadow.
+float flair(float x, float y, const std::string &words, float cap, int style, Color one, Color two, double t, char side)
+{
+    const float wide = usual(Slanted, 0.0f), all = std::max(1.0f, width(words, cap, Slanted, wide)); x -= side == 'c' ? all * 0.5f : side == 'r' ? all : 0.0f; const Texture2D &pic = g_letters[Slanted].picture; if (!pic.id) return all;
+    const auto mix = [](Color a, Color b, float f) { f = std::clamp(f, 0.0f, 1.0f); const auto m = [f](unsigned char p, unsigned char q) { return static_cast<unsigned char>(float(p) + (float(q) - float(p)) * f + 0.5f); }; return Color{m(a.r, b.r), m(a.g, b.g), m(a.b, b.b), m(a.a, b.a)}; };
+    const auto with = [](Color c, float a) { c.a = static_cast<unsigned char>(std::clamp(a, 0.0f, 1.0f) * 255.0f); return c; };
+    const float now = float(std::fmod(t, 3600.0)); constexpr Color white{255, 255, 255, 255};
+    const auto hue = [](float h) { const auto wave = [h](float o) { const float v = std::fabs(std::fmod(h + o, 1.0f) * 6.0f - 3.0f) - 1.0f; return static_cast<unsigned char>(70.0f + 185.0f * std::clamp(v, 0.0f, 1.0f)); }; return Color{wave(0.0f), wave(2.0f / 3.0f), wave(1.0f / 3.0f), 255}; };
+    const auto grain = [](float k) { const float s = std::sin(k * 12.9898f + 4.1f) * 43758.5453f; return s - std::floor(s); };
+    float mid = 0.0f; // the middle of the letter that is being drawn, along the words
+    // A sign of lamps: now and then it lights letter by letter, and one of them has a loose contact.
+    const auto lamp = [&](float at_) { const float turn = std::fmod(now, 7.0f), id = std::floor(at_ * 41.0f), bad = grain(id + float(words.size())); if (turn < 1.5f) return at_ * 1.25f < turn ? 1.0f : 0.0f; if (turn > 6.55f) return std::fmod(now * 7.0f, 1.0f) < 0.5f ? 1.0f : 0.12f; return bad > 0.86f && grain(std::floor(now * 13.0f) + id) < 0.45f ? 0.10f : 1.0f; };
+    // The colour at a place: u along the words, v from the top (0) to the foot of the letters (1).
+    const auto colour = [&](float u, float v) -> Color
+    {
+        switch (style)
+        {
+        case Neon: { const float beat = 0.90f + 0.10f * std::sin(now * 3.1f); return mix(one, white, 0.62f * beat); }
+        case Blend: return mix(one, two, u);
+        case Metal: return v < 0.45f ? mix(mix(one, white, 0.85f), one, v / 0.45f) : v < 0.55f ? mix(one, mix(one, Color{20, 22, 34, 255}, 0.62f), (v - 0.45f) / 0.10f) : mix(mix(one, Color{20, 22, 34, 255}, 0.62f), mix(one, white, 0.55f), (v - 0.55f) / 0.45f);
+        case Fire: { const float lick = 0.16f * std::sin(now * 7.3f + u * 23.0f) + 0.10f * std::sin(now * 12.1f - u * 41.0f), f = v + lick; return f < 0.5f ? mix(Color{226, 34, 16, 255}, Color{255, 132, 24, 255}, f * 2.0f) : mix(Color{255, 132, 24, 255}, Color{255, 240, 150, 255}, f * 2.0f - 1.0f); }
+        case Ice: { const float glint = std::pow(std::max(0.0f, std::sin(now * 1.3f - u * 7.0f)), 14.0f); return mix(mix(Color{250, 254, 255, 255}, Color{74, 168, 255, 255}, v), white, glint); }
+        case Rainbow: return hue(std::fmod(u * 0.85f - now * 0.16f + 3600.0f, 1.0f));
+        case Twin: { const float beat = 0.92f + 0.08f * std::sin(now * 2.7f); return mix(one, white, 0.70f * beat); }
+        case Tube: return mix(Color{12, 10, 30, 255}, one, 0.10f + 0.05f * std::sin(now * 3.1f));
+        case Lamps: return mix(mix(one, Color{26, 22, 46, 255}, 0.80f), mix(one, white, 0.66f), lamp(mid));
+        case Volt: { const float jump = grain(std::floor(now * 17.0f) + std::floor(mid * 31.0f) * 7.0f); return mix(one, white, 0.45f + 0.50f * jump * jump); }
+        case Gold: { const float at_ = std::fmod(now * 0.36f, 1.0f) * 2.4f - 0.7f, d = (u + v * 0.08f - at_) / 0.07f, g = std::exp(-d * d); const Color c = v < 0.42f ? mix(Color{255, 250, 206, 255}, Color{255, 206, 74, 255}, v / 0.42f) : v < 0.54f ? mix(Color{255, 206, 74, 255}, Color{150, 84, 14, 255}, (v - 0.42f) / 0.12f) : mix(Color{150, 84, 14, 255}, Color{255, 226, 120, 255}, (v - 0.54f) / 0.46f); return mix(c, white, g); }
+        case Holo: { const float band = 0.5f + 0.5f * std::sin(v * 24.0f - now * 5.0f), sweep = (v - std::fmod(now * 0.45f, 1.6f) + 0.3f) / 0.12f; return with(mix(mix(one, two, 0.5f + 0.5f * std::sin(u * 5.0f + now * 1.1f)), white, 0.30f + 0.55f * std::exp(-sweep * sweep)), 0.62f + 0.34f * band); }
+        case Comic: return v < 0.5f ? mix(mix(one, white, 0.55f), one, v * 2.0f) : mix(one, two, (v - 0.5f) * 1.5f);
+        case Rush: { const float d = (u - std::fmod(now * 0.9f, 1.8f) + 0.3f) / 0.16f; return mix(mix(two, one, std::clamp(u * 1.6f, 0.0f, 1.0f)), white, 0.12f + 0.80f * std::exp(-d * d)); }
+        case Shine: { const float at_ = std::fmod(now * 0.42f, 1.0f) * 2.2f - 0.6f, d = (u + v * 0.06f - at_) / 0.10f; return mix(one, white, std::exp(-d * d) * 0.95f); }
+        default: return one;
+        }
+    };
+    const auto put = [&](float dx, float dy, int parts, auto &&tint)
+    {
+        rlSetTexture(pic.id);
+        walk(words, cap, Slanted, wide, [&](const Sign &s, float at_, float k)
+        {
+            rlCheckRenderBatchLimit(4 * parts); rlBegin(RL_QUADS); rlNormal3f(0, 0, 1);
+            const float X = x + at_ + dx - 2 * k * wide, Y = y + s.top * k + dy - 2 * k, w = (s.w + 4) * k * wide, h = (s.h + 4) * k;
+            for (int i = 0; i < parts; ++i)
+            {
+                const float f0 = float(i) / float(parts), f1 = float(i + 1) / float(parts), y0 = Y + h * f0, y1 = Y + h * f1, u0 = (at_ - 2 * k * wide) / all, u1 = u0 + w / all, v0 = (y0 - dy - y) / cap, v1 = (y1 - dy - y) / cap; mid = (u0 + u1) * 0.5f;
+                const auto corner = [&](float px, float py, float fx, float fy, float u, float v) { const Color c = tint(u, v); rlColor4ub(c.r, c.g, c.b, static_cast<unsigned char>(float(c.a) * g_seen)); rlTexCoord2f((s.x - 2 + (s.w + 4) * fx) / float(pic.width), (s.y - 2 + (s.h + 4) * fy) / float(pic.height)); rlVertex2f(px, py); };
+                corner(X, y0, 0, f0, u0, v0); corner(X, y1, 0, f1, u0, v1); corner(X + w, y1, 1, f1, u1, v1); corner(X + w, y0, 1, f0, u1, v0);
+            }
+            rlEnd();
+        });
+        rlSetTexture(0);
+    };
+    const auto round = [&](float r, int n, float seen, float up, auto &&of) { for (int i = 0; i < n; ++i) { const float a = PI2 * (float(i) + 0.5f) / float(n); put(r * std::cos(a), r * std::sin(a) - up, 1, [&](float u, float v) { return with(of(u, v), seen); }); } };
+    if (style == Twin || style == Tube || style == Lamps || style == Volt) // the other kinds of neon
+    {
+        const Color far = style == Twin ? two : one; const float beat = style == Volt ? 0.70f + 0.45f * grain(std::floor(now * 15.0f)) : 0.90f + 0.10f * std::sin(now * 2.7f); const auto lit = [&](float a) { return style == Lamps ? a * lamp(mid) : a; };
+        const auto halo = [&](float r, int n, float seen, Color c) { for (int i = 0; i < n; ++i) { const float a = PI2 * (float(i) + 0.5f) / float(n); put(r * std::cos(a), r * std::sin(a), 1, [&](float, float) { return with(c, lit(seen)); }); } };
+        halo(cap * 0.50f, 12, 0.034f * beat, far); halo(cap * 0.30f, 12, 0.060f * beat, far); halo(cap * 0.14f, 8, 0.17f * beat, style == Twin ? two : one);
+        if (style == Twin) { halo(cap * 0.115f, 10, 0.55f, two); halo(cap * 0.055f, 8, 0.80f, mix(one, Color{10, 8, 24, 255}, 0.35f)); }
+        if (style == Tube) { halo(cap * 0.085f, 12, 0.75f, one); halo(cap * 0.050f, 10, 0.80f, mix(one, white, 0.75f)); }
+    }
+    else if (style == Holo) { for (int k = 0; k < 2; ++k) { const float slip = cap * (0.055f + 0.05f * (grain(std::floor(now * 9.0f)) > 0.88f ? 2.0f : 0.0f)); put(k ? slip : -slip, 0.0f, 1, [&](float, float) { return with(k ? two : one, 0.55f); }); } round(cap * 0.24f, 10, 0.045f, 0.0f, [&](float, float) { return one; }); }
+    else if (style == Comic) { round(cap * 0.13f, 14, 1.0f, -cap * 0.05f, [](float, float) { return Color{14, 12, 26, 255}; }); round(cap * 0.12f, 14, 1.0f, 0.0f, [](float, float) { return Color{14, 12, 26, 255}; }); round(cap * 0.045f, 8, 1.0f, 0.0f, [&](float, float) { return white; }); }
+    else if (style == Rush)
+    {
+        for (int k = 9; k >= 1; --k) put(-cap * (0.16f * float(k) + 0.03f * std::sin(now * 21.0f + float(k))), 0.0f, 1, [&](float, float) { return with(two, 0.20f * (1.0f - float(k) / 10.0f)); });
+        round(1.2f + cap * 0.045f, 8, 0.32f, -1.0f, [](float, float) { return Color{10, 10, 24, 255}; });
+        for (int k = 0; k < 5; ++k) { const float run = std::fmod(now * (1.1f + 0.35f * float(k)) + grain(float(k)) * 3.0f, 1.0f), Y = y + cap * (0.10f + 0.20f * float(k)), X1 = x + all * (1.05f - 1.25f * run), X0 = X1 - cap * (1.2f + 0.5f * float(k % 3)); const Color c = with(mix(two, white, 0.5f), 0.75f * std::sin(run * PI)), none = with(c, 0.0f); quad({X0, Y}, {X1, Y}, {X1, Y + cap * 0.05f}, {X0, Y + cap * 0.05f}, none, c, c, none); }
+    }
+    else if (style == Neon || style == Rainbow || style == Fire || style == Ice) // the light round it
+    {
+        const float beat = style == Neon ? 0.86f + 0.14f * std::sin(now * 3.1f) : style == Fire ? 0.84f + 0.16f * std::sin(now * 9.0f) : 0.75f, strong = style == Neon ? 1.0f : style == Fire ? 0.85f : 0.55f; const auto light = [&](float u, float v) { return style == Neon ? one : style == Rainbow ? colour(u, v) : style == Fire ? Color{255, 92, 16, 255} : Color{70, 170, 255, 255}; };
+        const float up = style == Fire ? cap * 0.10f : 0.0f;
+        round(cap * 0.46f, 12, 0.030f * beat * strong, up * 2.0f, light); round(cap * 0.28f, 12, 0.055f * beat * strong, up, light); round(cap * 0.13f, 8, 0.16f * beat * strong, 0.0f, light);
+    }
+    else round(1.2f + cap * 0.045f, 8, 0.32f, -1.0f, [](float, float) { return Color{10, 10, 24, 255}; }); // or its shadow
+    if (style == Fire) for (int i = 1; i <= 3; ++i) { const float rise = cap * 0.13f * float(i); put(cap * 0.05f * std::sin(now * 8.0f + float(i) * 2.1f), -rise, 1, [&](float, float) { return with(Color{255, static_cast<unsigned char>(150 - 34 * i), 20, 255}, 0.26f / float(i)); }); }
+    put(0.0f, 0.0f, style == Metal || style == Gold || style == Holo ? 12 : style == Comic ? 6 : style == Fire || style == Ice ? 4 : 1, colour);
+    if (style == Volt) // sparks that leap over the letters, other ones some ten times a second
+        for (int k = 0; k < 3; ++k)
+        {
+            const float tick_ = std::floor(now * (9.0f + 2.0f * float(k))) + 100.0f * float(k); if (grain(tick_) < 0.35f) continue;
+            const float from = grain(tick_ + 1.0f) * 0.85f * all, span = cap * (1.2f + 2.2f * grain(tick_ + 2.0f)); float px = x + from, py = y + cap * grain(tick_ + 3.0f);
+            for (int i = 1; i <= 7; ++i)
+            {
+                const float nx = x + from + span * float(i) / 7.0f, ny = y + cap * (0.5f + 1.25f * (grain(tick_ * 1.7f + float(i) * 3.3f) - 0.5f)), wide_ = cap * 0.035f; const Color c = with(white, 0.95f), glow = with(one, 0.34f);
+                quad({px, py - wide_ * 3.4f}, {nx, ny - wide_ * 3.4f}, {nx, ny + wide_ * 3.4f}, {px, py + wide_ * 3.4f}, with(one, 0.0f), with(one, 0.0f), glow, glow); quad({px, py - wide_}, {nx, ny - wide_}, {nx, ny + wide_}, {px, py + wide_}, c, c, c, c);
+                px = nx, py = ny;
+            }
+        }
+    return all;
+}
 int count(const std::string &words) { int n = 0; for (size_t i = 0; i < words.size(); ++n) next(words, i); return n; }
 bool writes(int letter) { return letter == ' ' || (letter > 0 && letter < 256 && g_letters[0].signs[size_t(letter)].has); }
 float text(float x, float y, const std::string &words, float cap, Color color, Letters kind, char side, bool dark, float wide)
@@ -441,7 +535,7 @@ void all() { EndScissorMode(); }
 P mouse() { const Vector2 m = GetMousePosition(); const float k = float(GetRenderWidth()) / float(std::max(1, GetScreenWidth())); return {m.x * k / g_scale + g_left, m.y * k / g_scale + g_top}; }
 void face(int pilot, float x, float y, float d, float seen) { if (pilot >= 0 && pilot < 25) part(g_faces, {float(pilot % 5) * 256 + 7, float(pilot / 5) * 256 + 7, 242, 242}, {x, y, d, d}, seenBy(seen)); }
 void team(int pilot, float x, float y, float d, float seen) { if (pilot >= 0 && pilot < 25) part(g_teams, {float(pilot % 5) * 256 + 4, float(pilot / 5) * 256 + 4, 248, 248}, {x, y, d, d}, seenBy(seen)); }
-void track(int number, float x, float y, float d) { if (number >= 0 && number < 6) part(g_tracks, {float(number % 3) * 256 + 4, float(number / 3) * 256 + 4, 248, 248}, {x, y, d, d}, kPure); }
+void track(int number, float x, float y, float d) { if (number >= 0 && number < 10 && float(number / 3 + 1) * 256 <= float(g_tracks.height)) part(g_tracks, {float(number % 3) * 256 + 4, float(number / 3) * 256 + 4, 248, 248}, {x, y, d, d}, kPure); }
 void figure(int pilot, float x, float low, float h, bool taken)
 {
     if (pilot < 0 || pilot >= int(g_pilots.size())) return;
@@ -513,11 +607,12 @@ void strokes(float x, float y, float r, float turn, Color color, float seen)
     rlPopMatrix();
 }
 void rest() { g_restSoon = true; } // the picture being made still shows them: they go before the next one
-static void restNow() { g_restSoon = false; for (int n = 0; n < 114; ++n) { if (n >= 64 && n < 72) continue; Big &b = g_big[n]; if (b.picture.id) { UnloadTexture(b.picture); b = {}; } } }
+static void restNow() { g_restSoon = false; for (int n = 0; n < 117; ++n) { if (n >= 64 && n < 72) continue; Big &b = g_big[n]; if (b.picture.id) { UnloadTexture(b.picture); b = {}; } } }
+static int trackPhoto(int track) { return track < 7 ? 64 + track : 107 + track; } // the six of the game and the four places of the Grand Prix Space
 void photo(int number, float x, float y, float w, float h)
 {
-    if (number < 0 || number > 5) return;
-    if (const Texture2D *const t = big(64 + number)) { const unsigned char a = static_cast<unsigned char>(255.0f * comes(64 + number)); part(*t, {0, 0, float(t->width), float(t->height)}, {x, y, w, h}, {255, 255, 255, a}); }
+    if (number < 0 || number > 9) return;
+    if (const Texture2D *const t = big(trackPhoto(number))) { const unsigned char a = static_cast<unsigned char>(255.0f * comes(trackPhoto(number))); part(*t, {0, 0, float(t->width), float(t->height)}, {x, y, w, h}, {255, 255, 255, a}); }
 }
 void voice(float x, float y, Voice state, float r)
 {
@@ -620,9 +715,9 @@ void flag(int which, float x, float y, float w, float turn, float light, Color l
 void window(int track_, float x, float y, float w, float h, float slant, Color tint, Color low)
 {
     const float d = h * slant; const P q[4] = {{x + d, y}, {x + w + d, y}, {x + w, y + h}, {x, y + h}}; quad(q[0], q[1], q[2], q[3], low, low, low, low);
-    if (const Texture2D *const t = track_ >= 0 && track_ < 6 ? big(64 + track_) : nullptr)
+    if (const Texture2D *const t = track_ >= 0 && track_ < 10 ? big(trackPhoto(track_)) : nullptr)
     {
-        const float s = std::max((w + d) / float(t->width), h / float(t->height)), cx = x + (w + d) / 2, cy = y + h / 2; tint.a = static_cast<unsigned char>(255 * comes(64 + track_)); const auto at = [&](P p) { put(p.x, p.y, (p.x - cx) / s / float(t->width) + 0.5f, (p.y - cy) / s / float(t->height) + 0.5f, tint); };
+        const float s = std::max((w + d) / float(t->width), h / float(t->height)), cx = x + (w + d) / 2, cy = y + h / 2; tint.a = static_cast<unsigned char>(255 * comes(trackPhoto(track_))); const auto at = [&](P p) { put(p.x, p.y, (p.x - cx) / s / float(t->width) + 0.5f, (p.y - cy) / s / float(t->height) + 0.5f, tint); };
         rlCheckRenderBatchLimit(4); rlSetTexture(t->id); rlBegin(RL_QUADS); rlNormal3f(0, 0, 1); at(q[0]); at(q[3]); at(q[2]); at(q[1]); rlEnd(); rlSetTexture(0);
     }
     constexpr int N = 8; for (int i = 0; i < N; ++i)

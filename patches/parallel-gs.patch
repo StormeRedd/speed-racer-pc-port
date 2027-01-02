@@ -1,8 +1,8 @@
 diff --git a/gs/gs_interface.cpp b/gs/gs_interface.cpp
-index ea00016..172d3aa 100644
+index ea00016..275ead0 100644
 --- a/gs/gs_interface.cpp
 +++ b/gs/gs_interface.cpp
-@@ -1,10 +1,18 @@
+@@ -1,10 +1,20 @@
 +#include <smmintrin.h>
 +#include <cstring>
 +#include <cstdlib>
@@ -12,16 +12,18 @@ index ea00016..172d3aa 100644
  // SPDX-FileContributor: Runar Heyer
  // SPDX-License-Identifier: LGPL-3.0+
  
++#include <map>
 +#include <chrono>
 +#include <cmath>
 +#include <unordered_map>
  #include "page_tracker.hpp"
  #include "gs_interface.hpp"
++#include <mutex>
 +#include "texture_replacer.hpp"
  #include "gs_util.hpp"
  #include "shaders/swizzle_utils.h"
  #include "muglm/muglm_impl.hpp"
-@@ -48,6 +56,12 @@ bool GSInterface::init(Vulkan::Device *device, const GSOptions &options)
+@@ -48,6 +58,12 @@ bool GSInterface::init(Vulkan::Device *device, const GSOptions &options)
  	sync_vram_host_pages.resize(num_pages_u32);
  	block_buffer.reserve(num_pages_u32);
  
@@ -34,7 +36,7 @@ index ea00016..172d3aa 100644
  	if (!renderer.init(device, options))
  		return false;
  
-@@ -66,6 +80,7 @@ void GSInterface::set_super_sampling_rate(SuperSampling super_sampling,
+@@ -66,6 +82,7 @@ void GSInterface::set_super_sampling_rate(SuperSampling super_sampling,
                                            bool ordered_grid, bool super_sampled_textures_)
  {
  	super_sampled_textures = super_sampled_textures_;
@@ -42,7 +44,7 @@ index ea00016..172d3aa 100644
  	super_sampling = SuperSampling(std::min<uint32_t>(
  			uint32_t(super_sampling), uint32_t(renderer.get_max_supported_super_sampling())));
  
-@@ -306,6 +321,8 @@ void GSInterface::flush_render_pass(FlushReason reason)
+@@ -306,6 +323,8 @@ void GSInterface::flush_render_pass(FlushReason reason)
  
  		TRACE_HEADER("FLUSH RENDER", rp);
  	}
@@ -51,7 +53,7 @@ index ea00016..172d3aa 100644
  
  	// If we used memoization of CLUT and ended on an old instance, we need to notify the renderer
  	// so it uses the current index as read input to future updates.
-@@ -743,6 +760,8 @@ void GSInterface::handle_clut_upload(uint32_t ctx_index)
+@@ -743,6 +762,8 @@ void GSInterface::handle_clut_upload(uint32_t ctx_index)
  	}
  
  	render_pass.clut_instance = renderer.update_palette_cache(palette_desc);
@@ -60,7 +62,7 @@ index ea00016..172d3aa 100644
  	bool replacing_clut = render_pass.latest_clut_instance == render_pass.clut_instance;
  	render_pass.latest_clut_instance = render_pass.clut_instance;
  	mark_texture_state_dirty();
-@@ -855,22 +874,136 @@ void GSInterface::shift_vertex_queue()
+@@ -855,22 +876,171 @@ void GSInterface::shift_vertex_queue()
  	}
  }
  
@@ -74,6 +76,13 @@ index ea00016..172d3aa 100644
 +	return n;
 +}();
 +static const int skip_test = std::getenv("SR_SKIP") ? std::atoi(std::getenv("SR_SKIP")) : 0;
++
++bool GSInterface::weather_lost(bool some)
++{
++	static const int each = std::getenv("SR_TESTTWICE") ? std::atoi(std::getenv("SR_TESTTWICE")) : 0;
++	static int n = 0;
++	return each > 0 && some && weather_again && ++n % each == 0;
++}
 +
 +void GSInterface::apply_weather()
 +{
@@ -89,6 +98,7 @@ index ea00016..172d3aa 100644
 +		return;
 +	}
 +	weather_waits = false;
++	weather_again = true;
 +	Reg64<FRAMEBits> frame;
 +	Reg64<ZBUFBits> zbuf;
 +	frame.bits = weather_frame;
@@ -114,7 +124,8 @@ index ea00016..172d3aa 100644
 +		return;
 +	const auto rect = compute_page_rect(weather.place[0] * PGS_BLOCKS_PER_PAGE, 0, 0, 640, 480, weather.place[1], weather.place[2]);
 +	tracker.mark_fb_write(rect);
-+	renderer.draw_weather(weather);
++	const auto shadow = replacer && weather.space[0] > 0.5f ? replacer->shadow(int(weather.space[0] + 0.5f)) : Vulkan::ImageHandle{};
++	renderer.draw_weather(weather, shadow.get());
 +	state_tracker.dirty_flags = STATE_DIRTY_ALL_BITS;
 +}
 +
@@ -178,6 +189,32 @@ index ea00016..172d3aa 100644
 +
 +// Speed Racer port: a point is written in the same wide pieces in which it is read again right after. Written number by number the processor had to
 +// stop at each point until all of them had reached the memory: a fifth of the time of this thread.
++// Speed Racer port, tests: SR_WATCH keeps what was drawn in the last pictures, so that a picture with a fault can be held against the good ones beside it.
++struct SRDrawNote { uint64_t tex0, alpha; uint32_t prim, fogcol, fbp, count; float fog_lo, fog_hi, colour[4]; int box[4]; uint32_t z_lo, z_hi; };
++static struct SRDrawNotes { bool on = std::getenv("SR_WATCH") != nullptr; std::mutex lock; std::vector<SRDrawNote> pictures[24]; size_t at = 0; uint64_t number = 0; } sr_notes;
++static void sr_note(const VertexPosition *pos[3], const VertexAttribute *attr[3], uint64_t tex0, uint64_t alpha, uint32_t prim, uint32_t fogcol, uint32_t fbp)
++{
++	auto &all = sr_notes.pictures[sr_notes.at]; if (!(prim & 0x10u)) tex0 = 0;
++	if (all.empty() || all.back().tex0 != tex0 || all.back().alpha != alpha || all.back().prim != prim || all.back().fogcol != fogcol || all.back().fbp != fbp || all.back().count >= 4000u)
++		all.push_back({tex0, alpha, prim, fogcol, fbp, 0u, 1000.0f, -1.0f, {}, {1 << 30, 1 << 30, -(1 << 30), -(1 << 30)}, 0xffffffffu, 0u});
++	auto &n = all.back(); n.count++;
++	for (int i = 0; i < 3; i++)
++	{
++		n.fog_lo = std::min(n.fog_lo, attr[i]->fog); n.fog_hi = std::max(n.fog_hi, attr[i]->fog); uint32_t c; memcpy(&c, &attr[i]->rgba, 4); for (int k = 0; k < 4; k++) n.colour[k] += float(c >> (8 * k) & 255u);
++		n.box[0] = std::min(n.box[0], pos[i]->pos.x); n.box[1] = std::min(n.box[1], pos[i]->pos.y); n.box[2] = std::max(n.box[2], pos[i]->pos.x); n.box[3] = std::max(n.box[3], pos[i]->pos.y); n.z_lo = std::min(n.z_lo, uint32_t(pos[i]->z)); n.z_hi = std::max(n.z_hi, uint32_t(pos[i]->z));
++	}
++}
++void sr_write_notes(const char *path)
++{
++	std::lock_guard<std::mutex> hold(sr_notes.lock); FILE *f = fopen(path, "w"); if (!f) return;
++	for (size_t k = 1; k <= 24; k++)
++	{
++		const auto &all = sr_notes.pictures[(sr_notes.at + k) % 24]; fprintf(f, "picture %llu draws %zu\n", (unsigned long long)(sr_notes.number + k - 24), all.size());
++		for (auto &n : all) { const float c = 1.0f / (3.0f * float(n.count)); fprintf(f, "%016llx %016llx %03x %06x %03x n %u fog %.0f %.0f colour %.1f %.1f %.1f %.1f box %d %d %d %d z %08x %08x\n", (unsigned long long)n.tex0, (unsigned long long)n.alpha, n.prim, n.fogcol, n.fbp, n.count, n.fog_lo, n.fog_hi, n.colour[0] * c, n.colour[1] * c, n.colour[2] * c, n.colour[3] * c, n.box[0] / 16, n.box[1] / 16, n.box[2] / 16, n.box[3] / 16, n.z_lo, n.z_hi); }
++	}
++	fclose(f);
++}
++
 +static inline void put_vertex(VertexPosition &pos, VertexAttribute &attr, int x, int y, uint32_t z, const Reg64<STBits> &st, const Reg64<RGBAQBits> &rgbaq, float fog, uint32_t uv)
 +{
 +	static_assert(sizeof(VertexPosition) == 16 && sizeof(VertexAttribute) == 24, "The two pieces of a point.");
@@ -207,7 +244,7 @@ index ea00016..172d3aa 100644
  
  	vertex_queue.count++;
  	TRACE_INDEXED("VERT", vertex_queue.count, xyz);
-@@ -883,16 +1016,8 @@ void GSInterface::vertex_kick_xyzf(Reg64<XYZFBits> xyzf)
+@@ -883,16 +1053,8 @@ void GSInterface::vertex_kick_xyzf(Reg64<XYZFBits> xyzf)
  	auto &pos = vertex_queue.pos[vertex_queue.count];
  	auto &attr = vertex_queue.attr[vertex_queue.count];
  
@@ -226,7 +263,7 @@ index ea00016..172d3aa 100644
  
  	vertex_queue.count++;
  	TRACE_INDEXED("VERT", vertex_queue.count, xyzf);
-@@ -1225,8 +1350,16 @@ void GSInterface::forget_in_render_pass_memoization()
+@@ -1225,8 +1387,16 @@ void GSInterface::forget_in_render_pass_memoization()
  	mark_texture_state_dirty();
  }
  
@@ -243,7 +280,7 @@ index ea00016..172d3aa 100644
  	// If we're debugging we don't want the confusion of aliased image handles.
  	// It screws with debug label names.
  	if (!debug_mode.feedback_render_target)
-@@ -1618,6 +1751,8 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1618,6 +1788,8 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  	// live as long as we can maintain the render pass.
  	hasher.u64(desc.palette_bank);
  	hasher.u32(desc.samples);
@@ -252,7 +289,7 @@ index ea00016..172d3aa 100644
  	auto *cached_index = render_pass.texture_map.find(hasher.get());
  
  	// For explicit feedback, we have to be super careful, and we skip these checks.
-@@ -1706,7 +1841,11 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1706,7 +1878,11 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  		{
  			TRACE("CACHE IMAGE", desc);
  			desc.hash = hasher.get();
@@ -265,7 +302,7 @@ index ea00016..172d3aa 100644
  
  			// Long-term references can persist across render passes, and intended for normal resource textures.
  			// They will generally be invalidated when it's overwritten by a copy or FB write.
-@@ -1726,7 +1865,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1726,7 +1902,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  				{
  					if (tracker.register_cached_texture(state_tracker.tex.page_rects, desc.rect.levels,
  														csa_mask, render_pass.clut_instance,
@@ -274,7 +311,7 @@ index ea00016..172d3aa 100644
  					{
  						renderer.promote_cached_texture_upload_cpu(state_tracker.tex.page_rects[0]);
  					}
-@@ -1740,9 +1879,10 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1740,9 +1916,10 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  				recycle_image_handle(image);
  			}
  
@@ -288,7 +325,7 @@ index ea00016..172d3aa 100644
  		}
  
  		texture_index = render_pass.tex_infos.size();
-@@ -1761,14 +1901,16 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1761,14 +1938,16 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  
  		TextureInfo info = {};
  		info.view = &image->get_view();
@@ -309,7 +346,7 @@ index ea00016..172d3aa 100644
  		}
  		else if (uint32_t(desc.clamp.desc.WMS) == CLAMPBits::REGION_CLAMP)
  		{
-@@ -1779,7 +1921,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1779,7 +1958,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  		if (uint32_t(desc.clamp.desc.WMT) == CLAMPBits::CLAMP)
  		{
  			info.info.region.y = 0.0f;
@@ -318,7 +355,7 @@ index ea00016..172d3aa 100644
  		}
  		else if (uint32_t(desc.clamp.desc.WMT) == CLAMPBits::REGION_CLAMP)
  		{
-@@ -1789,9 +1931,63 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+@@ -1789,9 +1968,63 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
  
  		info.info.bias.x = -float(desc.rect.x) * info.info.sizes.z;
  		info.info.bias.y = -float(desc.rect.y) * info.info.sizes.w;
@@ -382,7 +419,7 @@ index ea00016..172d3aa 100644
  		if (info.info.arrayed)
  			render_pass.tex_infos_has_super_samples = true;
  
-@@ -1827,6 +2023,14 @@ void GSInterface::drawing_kick_update_state(FBFeedbackMode feedback_mode, const
+@@ -1827,6 +2060,14 @@ void GSInterface::drawing_kick_update_state(FBFeedbackMode feedback_mode, const
  		uint32_t tex_index = drawing_kick_update_texture(feedback_mode, uv_bb, bb);
  		p.tex = tex_index << TEX_TEXTURE_INDEX_OFFSET;
  		p.tex |= ctx.tex1.desc.MMAG == TEX1Bits::LINEAR ? TEX_SAMPLER_MAG_LINEAR_BIT : 0;
@@ -397,7 +434,7 @@ index ea00016..172d3aa 100644
  		p.tex |= ctx.clamp.desc.has_horizontal_clamp() ? TEX_SAMPLER_CLAMP_S_BIT : 0;
  		p.tex |= ctx.clamp.desc.has_vertical_clamp() ? TEX_SAMPLER_CLAMP_T_BIT : 0;
  
-@@ -2482,6 +2686,7 @@ GSInterface::deduce_color_feedback_mode(const VertexPosition *pos, const VertexA
+@@ -2482,6 +2723,7 @@ GSInterface::deduce_color_feedback_mode(const VertexPosition *pos, const VertexA
  template <bool list_primitive, bool fan_primitive, bool quad, unsigned num_vertices>
  void GSInterface::drawing_kick_append()
  {
@@ -405,10 +442,104 @@ index ea00016..172d3aa 100644
  	auto &prim = registers.prim;
  	auto &ctx = registers.ctx[prim.desc.CTXT];
  
-@@ -2520,6 +2725,67 @@ void GSInterface::drawing_kick_append()
+@@ -2520,6 +2762,205 @@ void GSInterface::drawing_kick_append()
  		}
  	}
  
++	static const bool tell_sign = std::getenv("SR_TELLSIGN") != nullptr; // tests: every large sign that is drawn, and how
++	if (tell_sign && num_vertices == 3 && weather_waits && ctx.frame.desc.FBP == 0 && prim.desc.TME && ctx.tex0.desc.TW == 8 && ctx.tex0.desc.TH == 7 && pos[0].z != 0)
++	{
++		const int wide = std::max(std::abs(pos[0].pos.x - pos[1].pos.x), std::max(std::abs(pos[1].pos.x - pos[2].pos.x), std::abs(pos[0].pos.x - pos[2].pos.x))) >> PGS_SUBPIXEL_BITS;
++		if (wide > 60)
++		{
++			static int told = 0;
++			if (told++ < 4000)
++				fprintf(stderr, "[sign] %.3f wide %d quad %d q %.4f %.4f %.4f rgba %08x %08x %08x test %05x zmsk %d abe %d alpha %02x fst %d tbp %x z %x\n",
++				        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), wide, int(quad), attr[0].q, attr[1].q, attr[2].q, attr[0].rgba, attr[1].rgba, attr[2].rgba,
++				        unsigned(ctx.test.bits & 0x7ffff), int(ctx.zbuf.desc.ZMSK), int(prim.desc.ABE), unsigned(ctx.alpha.bits & 0xff), int(prim.desc.FST), unsigned(ctx.tex0.desc.TBP0), unsigned(ctx.tex0.desc.TFX) * 10u + unsigned(ctx.tex0.desc.TCC)), fprintf(stderr, "[sign2] %.2f %.2f  %.2f %.2f  %.2f %.2f iip %d\n", attr[0].st.x / attr[0].q, attr[0].st.y / attr[0].q, attr[1].st.x / attr[1].q, attr[1].st.y / attr[1].q, attr[2].st.x / attr[2].q, attr[2].st.y / attr[2].q, int(prim.desc.IIP));
++		}
++	}
++
++	// Speed Racer port: the sign that flies up where a car takes the turbo (SPEED UP, 256 by 128 dots) leaves nothing in the picture of the distances, so a sky
++	// that is painted afterwards cut it where nothing stood behind it. Its letters leave their place now; the thin air around them does not. When it is
++	// more than half gone it is gone.
++	if constexpr (num_vertices == 3 && !quad)
++	{
++		if (weather_waits && ctx.zbuf.desc.ZMSK && (ctx.test.bits & 0x7ffff) == 0x5000d && ctx.frame.desc.FBP == 0 && prim.desc.TME && prim.desc.ABE &&
++		    ctx.tex0.desc.TW == 8 && ctx.tex0.desc.TH == 7 && (ctx.alpha.bits & 0xff) == 0x44 && pos[0].z != 0)
++		{
++			static const bool old = std::getenv("SR_OLDSIGN") != nullptr; // tests, to compare
++			const uint32_t strong = attr[0].rgba >> 24;
++			if (!old)
++			{
++				if (strong < 56)
++					return;
++				constexpr uint32_t changed = STATE_DIRTY_FEEDBACK_BIT | STATE_DIRTY_DEGENERATE_BIT | STATE_DIRTY_STATE_BIT | STATE_DIRTY_TEX_BIT | STATE_DIRTY_FB_BIT | STATE_DIRTY_PRIM_TEMPLATE_BIT;
++				const auto test = ctx.test;
++				const auto zbuf = ctx.zbuf;
++				ctx.test.desc.ATST = ATST_GEQUAL;
++				ctx.test.desc.AREF = std::max(1u, strong * 36 / 100);
++				ctx.test.desc.AFAIL = AFAIL_FB_ONLY;
++				ctx.zbuf.desc.ZMSK = 0;
++				state_tracker.dirty_flags |= changed;
++				drawing_kick_append<list_primitive, fan_primitive, quad, num_vertices>();
++				ctx.test = test;
++				ctx.zbuf = zbuf;
++				state_tracker.dirty_flags |= changed;
++				strip_known = false;
++				return;
++			}
++		}
++	}
++
++	// Speed Racer port: the sign that stands over the plate (SPEED UP, the same size) stayed whole until the car and then the camera had gone through it: with few
++	// pictures a second its letters covered the whole screen in three or four of them. It melts away as it comes near now, before it reaches the car.
++	// (It is laid on as the picture itself is, and whatever colour is left from before comes with its corners. Until 1/1/2027 it was known by a white one: at some plates it was
++	// not, and the whole sign stood before the camera for one picture, a flash at the moment one takes the turbo.)
++	bool melts = false;
++	if constexpr (num_vertices == 3 && !quad)
++	{
++		// (the pieces of a sign that is cut by the edge of the picture come with no colour at all)
++		const auto white = [](uint32_t c) { return (c & 0xffffffu) == 0 || ((c & 0xffu) - 125u < 6u && ((c >> 8) & 0xffu) - 125u < 6u && ((c >> 16) & 0xffu) - 125u < 6u); };
++		if (weather_waits && !ctx.zbuf.desc.ZMSK && (ctx.test.bits & 0x7ffff) == 0x5000d && ctx.frame.desc.FBP == 0 && prim.desc.TME && !prim.desc.FST && prim.desc.ABE &&
++		    ctx.tex0.desc.TW == 8 && ctx.tex0.desc.TH == 7 && (ctx.alpha.bits & 0xff) == 0x44 && pos[0].z != 0 && (ctx.tex0.desc.TFX == 1 || (white(attr[0].rgba) && white(attr[1].rgba) && white(attr[2].rgba))))
++		{
++			static const bool old = std::getenv("SR_OLDSIGN") != nullptr; // tests, to compare
++			const float near_q = std::max(attr[0].q, std::max(attr[1].q, attr[2].q)), away = near_q > 0.0f ? 1.0f / near_q : 1000.0f;
++			if (!old && away < 21.0f)
++			{
++				// (Until 1/1/2027 from 42 m on, and only more and more glassy: coming nearer it grew dark. It keeps its light now and goes out in a gleam, just before the car.)
++				if (away < 13.0f)
++					return;
++				const float part = (away - 13.0f) / 8.0f;
++				const float keep = part * part * (3.0f - 2.0f * part);
++				if (keep < 0.025f)
++					return;
++				const uint32_t gleam = uint32_t(std::min(128.0f * (1.0f + 0.95f * (1.0f - keep)), 255.0f)) * 0x010101u;
++				if (ctx.tex0.desc.TFX == 1)
++				{
++					constexpr uint32_t changed = STATE_DIRTY_FEEDBACK_BIT | STATE_DIRTY_DEGENERATE_BIT | STATE_DIRTY_STATE_BIT | STATE_DIRTY_TEX_BIT | STATE_DIRTY_FB_BIT | STATE_DIRTY_PRIM_TEMPLATE_BIT;
++					const auto tex0 = ctx.tex0;
++					ctx.tex0.desc.TFX = 0;
++					for (auto &a : attr)
++						a.rgba = gleam | (uint32_t(128.0f * keep) << 24);
++					state_tracker.dirty_flags |= changed;
++					drawing_kick_append<list_primitive, fan_primitive, quad, num_vertices>();
++					ctx.tex0 = tex0;
++					state_tracker.dirty_flags |= changed;
++					strip_known = false;
++					return;
++				}
++				for (auto &a : attr)
++					a.rgba = gleam | (uint32_t(float(a.rgba >> 24) * keep) << 24);
++				melts = true;
++			}
++		}
++	}
++
++	static const bool test_early = std::getenv("SR_TESTEARLY") != nullptr; // tests: our weather before the game's own changes to the whole picture
++	if (test_early && weather_waits && weather_zbuf && num_vertices == 2 && prim.desc.TME && ctx.tex0.desc.TBP0 == 0x2580 && ctx.frame.desc.FBP == 0)
++		apply_weather();
 +	// Speed Racer port: the panel and the menus are plain pictures at no depth, drawn over everything with the smallest alpha
 +	// test. On a screen wider than the one they were made for they keep their shape.
 +	if (weather_waits)
@@ -425,6 +556,50 @@ index ea00016..172d3aa 100644
 +		else if (weather_zbuf && ((ctx.frame.desc.FBP == 0 && ctx.zbuf.desc.ZMSK && (ctx.test.bits & 0x7000f) == 0x3000d && num_vertices > 1 && pos[0].z == 0 && pos[1].z == 0) || ctx.frame.desc.FBP == 0x12c))
 +			apply_weather();
 +	}
++	else if (weather_again && ctx.frame.desc.FBP == 0x12c && num_vertices == 2 && prim.desc.TME && ctx.tex0.desc.TBP0 == 0)
++	{
++		// A picture begins with the copy of the one before. Now and then the game sends two of them for one turn of the screen: the second had no weather at all
++		// until 1/1/2027, and for one picture a track in the night, in the rain or in the snow stood in the sun of its own sky.
++		static const bool old_twice = std::getenv("SR_OLDTWICE") != nullptr; // tests
++		static uint32_t many = 0;
++		if (++many <= 20 || many % 100 == 0) std::fprintf(stderr, "[weather] two pictures in one turn, %u times\n", many);
++		weather_again = false;
++		if (!old_twice)
++		{
++			weather_waits = true;
++			weather_shapes = 0;
++			weather_zbuf = 0;
++		}
++	}
++	// The picture before laid over the new one (the streaks of speed): with the game's own strengthening of the colours after it, more than
++	// about two thirds of it feeds on itself until the bright parts stand still as white. The game's own highest is 59 of 128.
++	static const int mix_test = std::getenv("SR_TESTMIX") ? std::atoi(std::getenv("SR_TESTMIX")) : 0;
++	strong_mix = 0;
++	if (num_vertices == 2 && prim.desc.TME && prim.desc.ABE && ctx.tex0.desc.TBP0 == 0x2580 && (ctx.alpha.bits & 0xff) == 0x64 && ctx.frame.desc.FBP == 0)
++		strong_mix = mix_test ? uint32_t(mix_test) : uint32_t(ctx.alpha.desc.FIX) > 62u ? 62u : 0u;
++	// Tests: SR_TESTFLASH=s makes the glow far too bright for half a second every so many seconds: afterwards everything must look as before.
++	static const double flash_each = std::getenv("SR_TESTFLASH") ? std::atof(std::getenv("SR_TESTFLASH")) : 0.0;
++	if (flash_each > 0.0 && num_vertices == 2 && prim.desc.TME && prim.desc.ABE && ctx.frame.desc.FBP == 0 && ((ctx.tex0.desc.TBP0 == 0x3100 && (ctx.alpha.bits & 0xff) == 0x68) || (ctx.tex0.desc.TBP0 == 0x2580 && (ctx.alpha.bits & 0xff) == 0x64)))
++		if (std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), flash_each) < 0.5)
++			strong_mix = ctx.tex0.desc.TBP0 == 0x3100 ? 255u : 0u;
++	// Tests: SR_MIXLOG tells how strongly each whole picture is laid over the new one, whenever that changes.
++	static const bool mix_log = std::getenv("SR_MIXLOG") != nullptr;
++	if (mix_log && num_vertices == 2 && ctx.frame.desc.FBP == 0 && std::abs(pos[1].pos.x - pos[0].pos.x) > (300 << PGS_SUBPIXEL_BITS) && std::abs(pos[1].pos.y - pos[0].pos.y) > (200 << PGS_SUBPIXEL_BITS))
++	{
++		static std::map<uint64_t, std::pair<int, uint32_t>> was;
++		const uint64_t key = (uint64_t(prim.desc.TME ? ctx.tex0.desc.TBP0 : 0x3fff) << 32) | (uint64_t(ctx.frame.desc.FBMSK) << 52) | (uint64_t(weather_waits) << 20) | (uint64_t(prim.desc.ABE) << 16) | (ctx.alpha.bits & 0xff);
++		const int fix = int((ctx.alpha.bits >> 32) & 0xff);
++		const uint32_t rgba = attr[1].rgba;
++		auto it = was.find(key);
++		if (it == was.end() || std::abs(it->second.first - fix) > 5 || (((ctx.alpha.bits >> 4) & 3) == 0 && it->second.second != rgba))
++		{
++			std::fprintf(stderr, "[mix] t=%.1f tbp=%x waits=%x alpha=%02x fix=%d rgba=%08x\n", std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(),
++			             unsigned(prim.desc.TME ? ctx.tex0.desc.TBP0 : 0x3fff), unsigned(weather_waits) | (unsigned(prim.desc.ABE) << 4), unsigned(ctx.alpha.bits & 0xff), fix, rgba);
++			was[key] = {fix, rgba};
++		}
++	}
++	if ((skip_test & 32) && !weather_waits && ctx.frame.desc.FBP == 0 && ctx.zbuf.desc.ZMSK && pos[0].z == 0) // a photo without the panel
++		return;
 +	if ((skip_test & 1) && ctx.frame.desc.FBP == 0 && num_vertices == 2 && prim.desc.TME && ctx.tex0.desc.TBP0 == 0x3100)
 +		return;
 +	if ((skip_test & 2) && ctx.frame.desc.FBP == 0 && num_vertices == 3 && prim.desc.TME && ctx.tex0.desc.TBP0 == 0)
@@ -473,7 +648,7 @@ index ea00016..172d3aa 100644
  	ivec2 lo_pos = muglm::min(pos[0].pos, pos[1].pos);
  	ivec2 hi_pos = muglm::max(pos[0].pos, pos[1].pos);
  
-@@ -2553,6 +2819,7 @@ void GSInterface::drawing_kick_append()
+@@ -2553,6 +2994,7 @@ void GSInterface::drawing_kick_append()
  		hi_pos += ivec2(1);
  	}
  
@@ -481,7 +656,7 @@ index ea00016..172d3aa 100644
  	if (get_and_clear_dirty_flag(STATE_DIRTY_SCISSOR_BIT))
  	{
  		ivec2 sci_lo = ivec2(ctx.scissor.desc.SCAX0, ctx.scissor.desc.SCAY0);
-@@ -2568,6 +2835,14 @@ void GSInterface::drawing_kick_append()
+@@ -2568,6 +3010,14 @@ void GSInterface::drawing_kick_append()
  
  	lo_pos = muglm::max(lo_pos, render_pass.scissor_lo);
  	hi_pos = muglm::min(hi_pos, render_pass.scissor_hi);
@@ -496,7 +671,16 @@ index ea00016..172d3aa 100644
  	ivec4 bb = ivec4(lo_pos, hi_pos);
  
  	// Check for degenerate BB. Can happen if primitive is clipped away completely by scissor.
-@@ -2826,14 +3101,31 @@ void GSInterface::drawing_kick_append()
+@@ -2690,7 +3140,7 @@ void GSInterface::drawing_kick_append()
+ 	prim_attr.state = prim_state.state;
+ 	prim_attr.fbmsk = ctx.frame.desc.FBMSK;
+ 	prim_attr.fogcol = registers.fogcol.words[0];
+-	prim_attr.alpha = (ctx.alpha.desc.FIX << ALPHA_AFIX_OFFSET) |
++	prim_attr.alpha = ((strong_mix ? strong_mix : uint32_t(ctx.alpha.desc.FIX)) << ALPHA_AFIX_OFFSET) |
+ 	                  (ctx.test.desc.AREF << ALPHA_AREF_OFFSET);
+ 
+ 	if (quad)
+@@ -2826,14 +3276,32 @@ void GSInterface::drawing_kick_append()
  		}
  	}
  
@@ -518,7 +702,7 @@ index ea00016..172d3aa 100644
 +		if (num_vertices == 3)
 +		{
 +			strip_attr = prim_attr;
-+			strip_known = true;
++			strip_known = !melts;
 +		}
 +		VertexPosition *const to = render_pass.positions + 3 * render_pass.primitive_count;
 +		VertexAttribute *const with = render_pass.attributes + 3 * render_pass.primitive_count;
@@ -529,10 +713,11 @@ index ea00016..172d3aa 100644
 +			_mm_storel_epi64(reinterpret_cast<__m128i *>(&with[i].fog), _mm_loadl_epi64(reinterpret_cast<const __m128i *>(&attr[i].fog)));
 +		}
 +	}
++	if (sr_notes.on && num_vertices >= 2) { const int last = num_vertices == 3 ? 2 : 1; const VertexPosition *p[3] = {pos, pos + 1, pos + last}; const VertexAttribute *a[3] = {attr, attr + 1, attr + last}; sr_note(p, a, ctx.tex0.bits, ctx.alpha.bits | uint64_t(strong_mix) << 48, registers.prim.words[0], registers.fogcol.words[0], ctx.frame.desc.FBP); }
  	render_pass.primitive_count++;
  	// Commit this here as well. Need to do it after flushing state, since that may reset any tracking state.
  	render_pass.last_triangle_is_parallelogram_candidate = is_parallelogram_candidate;
-@@ -3015,6 +3307,32 @@ void GSInterface::flush_pending_transfer(bool keep_alive)
+@@ -3015,6 +3483,32 @@ void GSInterface::flush_pending_transfer(bool keep_alive)
  		transfer_state.copy.host_data_size_offset = transfer_state.last_flushed_qwords * sizeof(uint64_t);
  		transfer_state.copy.host_data_size_required = transfer_state.required_qwords * sizeof(uint64_t);
  
@@ -565,7 +750,7 @@ index ea00016..172d3aa 100644
  		// This is an arbitrarily chosen value to deal with known problematic games.
  		constexpr uint32_t CopyCacheHazardLimit = 400;
  
-@@ -3183,6 +3501,9 @@ void GSInterface::init_transfer()
+@@ -3183,6 +3677,9 @@ void GSInterface::init_transfer()
  	transfer_state.copy.trxreg = registers.trxreg;
  	transfer_state.copy.trxpos = registers.trxpos;
  	transfer_state.copy.bitbltbuf = registers.bitbltbuf;
@@ -575,7 +760,7 @@ index ea00016..172d3aa 100644
  
  	auto XDIR = transfer_state.copy.trxdir.desc.XDIR;
  
-@@ -3206,6 +3527,8 @@ void GSInterface::init_transfer()
+@@ -3206,6 +3703,8 @@ void GSInterface::init_transfer()
  
  		transfer_state.copy.needs_shadow_vram = tracker.mark_transfer_copy(dst_rect, src_rect);
  		tracker.invalidate_texture_cache(render_pass.clut_instance);
@@ -584,7 +769,7 @@ index ea00016..172d3aa 100644
  		renderer.copy_vram(transfer_state.copy, dst_rect);
  		invalidate_promoted_backbuffer(transfer_state.copy.bitbltbuf.desc.DBP / PGS_BLOCKS_PER_PAGE);
  	}
-@@ -4007,10 +4330,7 @@ void GSInterface::packed_a_d_forward(const void *words)
+@@ -4007,10 +4506,7 @@ void GSInterface::packed_a_d_forward(const void *words)
  void GSInterface::packed_RGBAQ(const void *words)
  {
  	auto &rgba = *static_cast<const PackedRGBAQBits *>(words);
@@ -596,7 +781,31 @@ index ea00016..172d3aa 100644
  	registers.rgbaq.desc.Q = registers.internal_q;
  
  	TRACE("RGBAQ", registers.rgbaq);
-@@ -4040,11 +4360,7 @@ void GSInterface::packed_XYZF(const void *words)
+@@ -4034,17 +4530,31 @@ void GSInterface::packed_UV(const void *words)
+ 	TRACE("UV", registers.uv);
+ }
+ 
++// Speed Racer port: a piece that the game has cut at the end of what the numbers can hold has corners right at that end, and rounding put some of them one step
++// beyond it: they came back in at the other side, and a dark plate of road lay over the picture, for one picture. They stay at the end.
++static inline uint32_t held_at_end(uint32_t whole, uint32_t part)
++{
++	static const bool old = std::getenv("SR_OLDBEHIND") != nullptr, tells = std::getenv("SR_TELLBEHIND") != nullptr; // tests
++	const int32_t v = int32_t(whole);
++	if (old || uint32_t(v) <= 0xffffu || v < -4096 || v >= 0x10000 + 4096)
++		return part;
++	static uint32_t n = 0;
++	if (tells && ++n % 64 == 1)
++		std::fprintf(stderr, "[behind] %u cut corners held at the end of the numbers (%d)\n", n, v);
++	return v < 0 ? 0u : 0xffffu;
++}
++
+ template <bool ADC>
+ void GSInterface::packed_XYZF(const void *words)
+ {
++	uint32_t place[2];
++	std::memcpy(place, words, sizeof(place));
++	const bool fan = registers.prim.desc.PRIM == uint32_t(PRIMType::TriangleFan);
++	const uint32_t px = fan ? held_at_end(place[0], place[0] & 0xffffu) : place[0] & 0xffffu, py = fan ? held_at_end(place[1], place[1] & 0xffffu) : place[1] & 0xffffu;
  	auto &xyzf = *static_cast<const PackedXYZFBits *>(words);
  	bool adc = ADC || xyzf.ADC;
  
@@ -605,11 +814,18 @@ index ea00016..172d3aa 100644
 -	bits.desc.Y = xyzf.Y;
 -	bits.desc.Z = xyzf.Z;
 -	bits.desc.F = xyzf.F;
-+	const Reg64<XYZFBits> bits(uint64_t(xyzf.X) | uint64_t(xyzf.Y) << 16 | uint64_t(xyzf.Z) << 32 | uint64_t(xyzf.F) << 56);
++	const Reg64<XYZFBits> bits(uint64_t(px) | uint64_t(py) << 16 | uint64_t(xyzf.Z) << 32 | uint64_t(xyzf.F) << 56);
  	vertex_kick_xyzf(bits);
  
  	TRACE("ADC", adc);
-@@ -4057,10 +4373,7 @@ void GSInterface::packed_XYZ(const void *words)
+@@ -4054,13 +4564,14 @@ void GSInterface::packed_XYZF(const void *words)
+ template <bool ADC>
+ void GSInterface::packed_XYZ(const void *words)
+ {
++	uint32_t place[2];
++	std::memcpy(place, words, sizeof(place));
++	const bool fan = registers.prim.desc.PRIM == uint32_t(PRIMType::TriangleFan);
++	const uint32_t px = fan ? held_at_end(place[0], place[0] & 0xffffu) : place[0] & 0xffffu, py = fan ? held_at_end(place[1], place[1] & 0xffffu) : place[1] & 0xffffu;
  	auto &xyz = *static_cast<const PackedXYZBits *>(words);
  	bool adc = ADC || xyz.ADC;
  
@@ -617,11 +833,35 @@ index ea00016..172d3aa 100644
 -	bits.desc.X = xyz.X;
 -	bits.desc.Y = xyz.Y;
 -	bits.desc.Z = xyz.Z;
-+	const Reg64<XYZBits> bits(uint64_t(xyz.X) | uint64_t(xyz.Y) << 16 | uint64_t(xyz.Z) << 32);
++	const Reg64<XYZBits> bits(uint64_t(px) | uint64_t(py) << 16 | uint64_t(xyz.Z) << 32);
  	vertex_kick_xyz(bits);
  
  	TRACE("ADC", adc);
-@@ -4075,21 +4388,14 @@ void GSInterface::packed_XYZ(const void *words)
+@@ -4072,24 +4583,38 @@ void GSInterface::packed_XYZ(const void *words)
+ {
+ 	bool adc;
+ 
++	if (PRIM == PRIMType::TriangleFan)
++	{
++		uint32_t place[4];
++		std::memcpy(place, words, sizeof(place));
++		const uint32_t px = held_at_end(place[0], place[0] & 0xffffu), py = held_at_end(place[1], place[1] & 0xffffu);
++		if (FOG)
++		{
++			auto &xyzf = *static_cast<const PackedXYZFBits *>(words);
++			vertex_kick_xyzf(Reg64<XYZFBits>(uint64_t(px) | uint64_t(py) << 16 | uint64_t(xyzf.Z) << 32 | uint64_t(xyzf.F) << 56));
++			adc = ADC || xyzf.ADC;
++		}
++		else
++		{
++			auto &xyz = *static_cast<const PackedXYZBits *>(words);
++			vertex_kick_xyz(Reg64<XYZBits>(uint64_t(px) | uint64_t(py) << 16 | uint64_t(xyz.Z) << 32));
++			adc = ADC || xyz.ADC;
++		}
++		drawing_kick<PRIM>(adc);
++		return;
++	}
++
  	if (FOG)
  	{
  		auto &xyzf = *static_cast<const PackedXYZFBits *>(words);
@@ -645,7 +885,7 @@ index ea00016..172d3aa 100644
  		vertex_kick_xyz(bits);
  		adc = ADC || xyz.ADC;
  	}
-@@ -4098,12 +4404,175 @@ void GSInterface::packed_XYZ(const void *words)
+@@ -4098,12 +4623,201 @@ void GSInterface::packed_XYZ(const void *words)
  	drawing_kick<PRIM>(adc);
  }
  
@@ -678,6 +918,15 @@ index ea00016..172d3aa 100644
 +	const uint32_t uv = registers.uv.words[0] & 0x3fff3fffu;
 +	const float still = float(registers.fog.desc.FOG);
 +	bool quick = false, counted = false;
++	// A car that goes by right at the camera has corners behind it, or nearer than the nearest that can be drawn. Their place on the screen means nothing (the
++	// depth stands at an end), and one far out at the side does not fit in the number for it: it came back in at the other side. Some of its triangles went right
++	// across the picture so: for two or three pictures it was all dark, or the colour of that car.
++	// Such a triangle is left out, as the game itself does with those it notices.
++	static const bool keeps = std::getenv("SR_OLDBEHIND") != nullptr, tells = std::getenv("SR_TELLBEHIND") != nullptr; // tests
++	static uint32_t behind = 0;
++	static uint64_t said[5];
++	if (vertex_queue.count == 0)
++		behind = 0;
 +	__m128i grow = _mm_setzero_si128(), clip_lo = grow, clip_hi = grow, known_lo = grow, known_hi = grow, alike = grow, alike2 = grow;
 +
 +	for (uint32_t i = 0; i < num_vertices; i++, words += 48)
@@ -704,6 +953,22 @@ index ea00016..172d3aa 100644
 +		{
 +			auto &xyz = *reinterpret_cast<const PackedXYZBits *>(words + 32);
 +			x = int(xyz.X); y = int(xyz.Y); z = xyz.Z; fog = still; adc = xyz.ADC;
++		}
++
++		if (!keeps && perspective)
++		{
++			const float q = registers.internal_q;
++			const bool back = !(q > 0.0f), near_end = q != 1.0f && z >= 0xffffffu;
++			const __m128i place = _mm_loadu_si128(reinterpret_cast<const __m128i *>(words + 32));
++			const bool round = ((uint32_t(_mm_cvtsi128_si32(place)) | uint32_t(_mm_cvtsi128_si32(_mm_srli_si128(place, 4)))) >> 16) != 0;
++			behind = ((behind << 1) | uint32_t(back || near_end || round)) & 7u;
++			if (tells)
++			{
++				said[0]++, said[1] += back, said[2] += near_end, said[3] += !adc && behind != 0, said[4] += round;
++				if (said[0] % 6000000 == 0)
++					std::fprintf(stderr, "[behind] of %llu corners %llu behind, %llu too near, %llu came round; %llu triangles left out\n", (unsigned long long)said[0], (unsigned long long)said[1], (unsigned long long)said[2], (unsigned long long)said[4], (unsigned long long)said[3]);
++			}
++			adc = adc || behind != 0;
 +		}
 +
 +		shift_vertex_queue();
@@ -773,6 +1038,7 @@ index ea00016..172d3aa 100644
 +					quick = quick && state_tracker.dirty_flags == 0 && render_pass.primitive_count > 0;
 +					continue;
 +				}
++				if (sr_notes.on && !nothing) { const auto &ctx2 = registers.ctx[registers.prim.desc.CTXT]; const VertexPosition *p[3] = {to, to + 1, to + 2}; const VertexAttribute *a[3] = {how, how + 1, how + 2}; sr_note(p, a, ctx2.tex0.bits, ctx2.alpha.bits, registers.prim.words[0], registers.fogcol.words[0], ctx2.frame.desc.FBP); }
 +				if (counted)
 +					weather_shapes++;
 +				if (nothing)
@@ -821,10 +1087,11 @@ index ea00016..172d3aa 100644
  	for (uint32_t i = 0; i < num_vertices; i++, words += 48)
  	{
  		packed_ST(words + 0);
-@@ -4635,6 +5104,33 @@ void GSInterface::register_backbuffer_promotion_fbp(uint32_t fbp)
+@@ -4635,6 +5349,34 @@ void GSInterface::register_backbuffer_promotion_fbp(uint32_t fbp)
  
  ScanoutResult GSInterface::vsync(const VSyncInfo &info_)
  {
++	if (sr_notes.on) { std::lock_guard<std::mutex> hold(sr_notes.lock); sr_notes.at = (sr_notes.at + 1) % 24; sr_notes.number++; sr_notes.pictures[sr_notes.at].clear(); }
 +	panel_backdrop = false;
 +	static const int prim_log_every = std::getenv("SR_PRIMS") ? std::atoi(std::getenv("SR_PRIMS")) : 0;
 +	static int prim_log_frame = 0;
@@ -856,7 +1123,7 @@ index ea00016..172d3aa 100644
  	auto ffmd = priv_registers.smode2.FFMD;
  
 diff --git a/gs/gs_interface.hpp b/gs/gs_interface.hpp
-index 9f05da8..0d12131 100644
+index 9f05da8..906af99 100644
 --- a/gs/gs_interface.hpp
 +++ b/gs/gs_interface.hpp
 @@ -258,6 +258,13 @@ public:
@@ -869,11 +1136,11 @@ index 9f05da8..0d12131 100644
 +	void set_panel(float squeeze, float shape) { panel_squeeze = squeeze; panel_shape = shape; }
 +	// The weather of the next picture, drawn over its 3D before the panel; none: it stays as the game made it.
 +	float weather_cover() const { return renderer.weather_cover(); } // how much of a roof is over the player, any thread
-+	void set_weather(const WeatherData *data) { if (weather_waits && weather_zbuf) apply_weather(); weather_waits = data != nullptr; if (data) weather = *data; } // a picture without a panel ends here
++	void set_weather(const WeatherData *data) { if (weather_waits && weather_zbuf) apply_weather(); if (weather_lost(data != nullptr)) return; weather_again = false; weather_waits = data != nullptr; if (data) weather = *data; } // a picture without a panel ends here
  
  	// Optional interface if application wants to listen for these IRQ related events.
  	void set_signal_interface(SignalInterface *iface);
-@@ -320,6 +327,16 @@ private:
+@@ -320,6 +327,19 @@ private:
  
  	PageTracker tracker;
  	GSRenderer renderer;
@@ -882,6 +1149,9 @@ index 9f05da8..0d12131 100644
 +	bool panel_backdrop = false;
 +	WeatherData weather = {};
 +	bool weather_waits = false;
++	bool weather_again = false; // it is over this picture already: one more picture that comes before the next weather gets the same
++	bool weather_lost(bool some); // tests
++	uint32_t strong_mix = 0; // how much of the picture before is laid over the new one, when not what the game says
 +	uint32_t weather_shapes = 0; // of the 3D so far
 +	uint64_t weather_frame = 0, weather_zbuf = 0; // where the 3D of this picture was drawn
 +	void apply_weather();
@@ -890,7 +1160,7 @@ index 9f05da8..0d12131 100644
  	uint32_t vram_size = 0;
  	DebugMode debug_mode;
  	Hacks hacks;
-@@ -599,6 +616,13 @@ private:
+@@ -599,6 +619,13 @@ private:
  		unsigned count = 0;
  	} vertex_queue;
  
@@ -904,7 +1174,7 @@ index 9f05da8..0d12131 100644
  	void handle_tex0_write(uint32_t ctx);
  	void handle_clut_upload(uint32_t ctx);
  	void handle_miptbl_gen(uint32_t ctx);
-@@ -617,6 +641,7 @@ private:
+@@ -617,6 +644,7 @@ private:
  	uint32_t sampling_rate_x_log2 = 0;
  	uint32_t sampling_rate_y_log2 = 0;
  	bool super_sampled_textures = false;
@@ -913,7 +1183,7 @@ index 9f05da8..0d12131 100644
  	void reset_context_state_registers();
  
 diff --git a/gs/gs_renderer.cpp b/gs/gs_renderer.cpp
-index dbe032d..821076e 100644
+index dbe032d..ef51702 100644
 --- a/gs/gs_renderer.cpp
 +++ b/gs/gs_renderer.cpp
 @@ -3,6 +3,14 @@
@@ -991,7 +1261,7 @@ index dbe032d..821076e 100644
 +		{ "u00", shaders.ubershader[0][0] }, { "u01", shaders.ubershader[0][1] }, { "u10", shaders.ubershader[1][0] }, { "u11", shaders.ubershader[1][1] },
 +		{ "setup", shaders.triangle_setup }, { "single", shaders.single_sample_heuristic }, { "bins", shaders.binning }, { "copy", shaders.vram_copy },
 +		{ "up0", shaders.upload[0] }, { "up1", shaders.upload[1] }, { "clut", shaders.clut_write }, { "clear", shaders.qword_clear },
-+		{ "seen", shaders.sampler_feedback }, { "ext", shaders.extwrite }, { "wread", sr_weather.read }, { "wshade", sr_weather.shade },
++		{ "seen", shaders.sampler_feedback }, { "ext", shaders.extwrite }, { "wread", sr_weather.read }, { "wshade", sr_weather.shade }, { "wspace", sr_weather.space },
 +		{ "wwrite", sr_weather.write }, { "drops", sr_weather.rain }, { "glass", sr_weather.glass }, { "scan0", sample_quad[0] }, { "scan1", sample_quad[1] }, { "blit", blit_quad }, { "weave", weave_quad },
 +	};
 +	std::unordered_map<std::string, Vulkan::Program *> programs;
@@ -1108,7 +1378,7 @@ index dbe032d..821076e 100644
 +				in >> spec[bit];
 +		auto it = programs.find(kind);
 +		static const bool dry = getenv("SR_NOWEATHER") != nullptr; // the driver fell with these the last time: the game goes on without weather
-+		if (dry && (kind == "drops" || kind == "glass" || kind == "wread" || kind == "wshade" || kind == "wwrite"))
++		if (dry && (kind == "drops" || kind == "glass" || kind == "wread" || kind == "wshade" || kind == "wspace" || kind == "wwrite"))
 +			continue;
 +		if (!in || it == programs.end() || !it->second || (drawn && (!small || !wide)))
  		{
@@ -1734,7 +2004,7 @@ index dbe032d..821076e 100644
  		}
  		else
  		{
-@@ -4126,6 +4196,323 @@ void GSRenderer::transfer_overlap_barrier()
+@@ -4126,6 +4196,340 @@ void GSRenderer::transfer_overlap_barrier()
  	stats.num_copy_barriers++;
  }
  
@@ -1754,7 +2024,7 @@ index dbe032d..821076e 100644
 +		l.push_constant_size = push;
 +		return l;
 +	};
-+	auto read = layout(0, 0xcu, 1u, 0), shade = layout(0xcu, 0x70u, 0x80u, 0, 0x40u), write = layout(0x3fcu, 0, 1u, 0, 0x80u);
++	auto read = layout(0, 0xcu, 1u, 0), shade = layout(0xcu, 0x70u, 0x80u, 0, 0x40u), space = layout(0x10cu, 0x70u, 0x80u, 0, 0x40u), write = layout(0x3fcu, 0, 1u, 0, 0x80u);
 +	auto vert = layout(0x10u, 0, 0, 16, 0x10u), frag = layout(0x8u, 0, 0, 0);
 +	frag.sets[0].uniform_buffer_mask = 0;
 +	frag.input_mask = 15u;
@@ -1762,6 +2032,7 @@ index dbe032d..821076e 100644
 +	vert.output_mask = 15u;
 +	sr_weather.read = device->request_program(sr_weather_read_comp, sizeof(sr_weather_read_comp), &read);
 +	sr_weather.shade = device->request_program(sr_weather_shade_comp, sizeof(sr_weather_shade_comp), &shade);
++	sr_weather.space = device->request_program(sr_weather_space_comp, sizeof(sr_weather_space_comp), &space); // the same for the tracks in space: without rain, with skies of their own
 +	sr_weather.write = device->request_program(sr_weather_write_comp, sizeof(sr_weather_write_comp), &write);
 +	auto seen = layout(0, 0, 0, 0), drawn = layout(0, 0, 0, 0);
 +	drawn.sets[0].uniform_buffer_mask = 0;
@@ -1793,7 +2064,7 @@ index dbe032d..821076e 100644
 +	sr_weather.streaks = picture(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 1);
 +	sr_weather.water = picture(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 1);
 +	sr_weather.white = picture(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 1);
-+	auto roof = Vulkan::ImageCreateInfo::immutable_2d_image(4096, 4096, VK_FORMAT_R32_UINT);
++	auto roof = Vulkan::ImageCreateInfo::immutable_2d_image(4096, 5120, VK_FORMAT_R32_UINT); // (the last quarter: the walls)
 +	roof.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 +	roof.initial_layout = VK_IMAGE_LAYOUT_GENERAL; // it stays in this one: written and read all the time
 +	roof.layout = Vulkan::ImageLayout::General;
@@ -1811,7 +2082,7 @@ index dbe032d..821076e 100644
 +	return bool(sr_weather.streaks);
 +}
 +
-+void GSRenderer::draw_weather(const WeatherData &data)
++void GSRenderer::draw_weather(const WeatherData &data, const Vulkan::Image *shadow)
 +{
 +	if (!device || !sr_weather_init())
 +		return;
@@ -1895,7 +2166,7 @@ index dbe032d..821076e 100644
 +		cmd.barrier(both, 0, compute, 0);
 +	fresh(*sr_weather.light);
 +	fresh(*sr_weather.grey);
-+	cmd.set_program(sr_weather.shade);
++	cmd.set_program(data.space[0] > 0.5f ? sr_weather.space : sr_weather.shade);
 +	values();
 +	cmd.set_texture(0, 2, sr_weather.scene->get_view(), Vulkan::StockSampler::TrilinearClamp);
 +	cmd.set_texture(0, 3, sr_weather.depth->get_view(), Vulkan::StockSampler::NearestClamp);
@@ -1903,6 +2174,8 @@ index dbe032d..821076e 100644
 +	cmd.set_storage_texture(0, 5, sr_weather.grey->get_view());
 +	cmd.set_storage_texture(0, 6, sr_weather.roof->get_view());
 +	cmd.set_storage_buffer(0, 7, *sr_weather.heard);
++	if (data.space[0] > 0.5f) // without it any other picture: the shader tells them apart by their size
++		cmd.set_texture(0, 8, shadow ? shadow->get_view() : sr_weather.scene->get_view(), Vulkan::StockSampler::NearestClamp);
 +	cmd.dispatch(160, 120, 1);
 +	cmd.barrier(compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | compute | VK_PIPELINE_STAGE_2_HOST_BIT,
 +	            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_HOST_READ_BIT);
@@ -1929,7 +2202,8 @@ index dbe032d..821076e 100644
 +	bool metal = data.roads[3] > 0;
 +	for (uint32_t i = 0; i < data.place2[3]; i++)
 +		metal = metal || data.grind[i][3] > 0.02f;
-+	if (water || metal)
++	const float air = data.space[0] > 0.5f ? std::min(1.0f, data.space[1] * (data.space[0] < 1.5f ? 0.95f : data.space[0] < 2.5f ? 0.85f : data.space[0] > 3.5f ? 0.60f : 0.42f) + data.space[2] * 0.16f + data.space[3] * 0.07f) : 0.0f; // the Grand Prix Space: what hangs in the air there
++	if (water || metal || air > 0.004f || (data.space[0] > 0.5f && data.space[3] > 0.004f))
 +	{
 +		cmd.set_opaque_sprite_state();
 +		cmd.set_blend_enable(true);
@@ -1961,6 +2235,19 @@ index dbe032d..821076e 100644
 +			for (uint32_t i = 0; i < data.place2[3]; i++)
 +				if (data.grind[i][3] > 0.02f)
 +					throws(320u + i, 1.0f, uint32_t((60.0f + 260.0f * data.grind[i][3]) * amount));
++			const float flies = data.space[0] > 0.5f ? std::min(1.0f, air + 0.20f * data.space[3] * std::min(std::max((rush * 85.0f - 20.0f) / 65.0f, 0.0f), 1.0f)) : 0.0f; // and what comes at the eye at speed
++			if (flies > 0.004f)
++				for (int i = 0; i < 3; i++)
++				{
++					const float few = data.real[2] > 0.5f ? 1.0f : 0.62f; // a lighter card: fewer of them, each a little stronger
++					struct { int32_t view; uint32_t seed; float box, strong; } push = {int32_t(v), uint32_t(i), box[i], strong[i] * (few < 1.0f ? 1.25f : 1.0f)};
++					values();
++					cmd.set_texture(0, 3, sr_weather.depth->get_view(), Vulkan::StockSampler::NearestClamp);
++					cmd.push_constants(&push, 0, sizeof(push));
++					cmd.set_scissor(part);
++					cmd.set_texture(0, 4, sr_weather.roof->get_view(), Vulkan::StockSampler::NearestClamp);
++					cmd.draw(4, uint32_t(count[i] * flies * few * (data.space[0] > 1.5f && data.space[0] < 2.5f ? 1.0f + 0.35f * data.space[1] : 1.0f))); // the storm of ice is a little thicker
++				}
 +			if (!water)
 +				continue;
 +			for (int i = 0; i < 3; i++)
@@ -2058,7 +2345,7 @@ index dbe032d..821076e 100644
  void GSRenderer::sample_crtc_circuit(Vulkan::CommandBuffer &cmd, const Vulkan::Image &img, const DISPFBBits &dispfb,
                                       const SamplingRect &rect, uint32_t super_samples,
                                       const Vulkan::Image *promoted)
-@@ -4151,8 +4538,8 @@ void GSRenderer::sample_crtc_circuit(Vulkan::CommandBuffer &cmd, const Vulkan::I
+@@ -4151,8 +4555,8 @@ void GSRenderer::sample_crtc_circuit(Vulkan::CommandBuffer &cmd, const Vulkan::I
  	auto valid_extent = rect.valid_extent;
  	if (super_samples > 1)
  	{
@@ -2069,7 +2356,7 @@ index dbe032d..821076e 100644
  	}
  	cmd.set_scissor({{ 0, 0 }, valid_extent });
  
-@@ -4315,6 +4702,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4315,6 +4719,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  	                             priv.smode2.INT &&
  	                             priv.smode1.CMOD != SMODE1Bits::CMOD_PROGRESSIVE;
  
@@ -2081,7 +2368,7 @@ index dbe032d..821076e 100644
  	uint32_t super_samples = 1;
  	if (high_resolution_scanout)
  		super_samples = 1 << (sampling_rate_x_log2 + sampling_rate_y_log2);
-@@ -4645,11 +5037,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4645,11 +5054,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  		{
  			if (high_resolution_scanout)
  			{
@@ -2096,7 +2383,7 @@ index dbe032d..821076e 100644
  			device->set_name(*circuit1, "Circuit1");
  		}
  
-@@ -4703,11 +5095,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4703,11 +5112,11 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  		{
  			if (high_resolution_scanout)
  			{
@@ -2111,7 +2398,7 @@ index dbe032d..821076e 100644
  			device->set_name(*circuit2, "Circuit2");
  		}
  
-@@ -4765,8 +5157,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4765,8 +5174,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  		// Need to do all the CRTC offset math in single sampled domain to avoid lots of confusing cases later.
  		if (high_resolution_scanout)
  		{
@@ -2122,7 +2409,7 @@ index dbe032d..821076e 100644
  		}
  
  		uint32_t magh1 = priv.display1.MAGH + 1;
-@@ -4813,8 +5205,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4813,8 +5222,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  
  		if (high_resolution_scanout)
  		{
@@ -2133,7 +2420,7 @@ index dbe032d..821076e 100644
  		}
  
  		bool is_raw_circuit1 =
-@@ -4837,8 +5229,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4837,8 +5246,8 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  			                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
  			                  info.dst_stage, info.dst_access);
  
@@ -2144,7 +2431,7 @@ index dbe032d..821076e 100644
  			result.double_strike = double_strike;
  
  			flush_submit(0);
-@@ -4848,13 +5240,13 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4848,13 +5257,13 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  
  	result.internal_width = mode_width;
  	result.internal_height = mode_height;
@@ -2161,7 +2448,7 @@ index dbe032d..821076e 100644
  	}
  
  	auto merged = device->create_image(image_info);
-@@ -4920,13 +5312,14 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4920,13 +5329,14 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  
  			if (high_resolution_scanout)
  			{
@@ -2181,7 +2468,7 @@ index dbe032d..821076e 100644
  			}
  
  			cmd.set_viewport(vp);
-@@ -4953,13 +5346,14 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
+@@ -4953,13 +5363,14 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
  
  			if (high_resolution_scanout)
  			{
@@ -2202,7 +2489,7 @@ index dbe032d..821076e 100644
  
  			cmd.set_viewport(vp);
 diff --git a/gs/gs_renderer.hpp b/gs/gs_renderer.hpp
-index d9acc50..5814bb2 100644
+index d9acc50..b27522e 100644
 --- a/gs/gs_renderer.hpp
 +++ b/gs/gs_renderer.hpp
 @@ -4,6 +4,9 @@
@@ -2240,7 +2527,7 @@ index d9acc50..5814bb2 100644
  	void set_enable_timestamps(bool enable);
  
 +	// Speed Racer port: weather over what is drawn so far; everything pending must have been flushed.
-+	void draw_weather(const struct WeatherData &data);
++	void draw_weather(const struct WeatherData &data, const Vulkan::Image *shadow = nullptr);
  	void invalidate_super_sampling_state(uint32_t sampling_rate_x_log2, uint32_t sampling_rate_y_log2);
  
  	SuperSampling get_max_supported_super_sampling() const;
@@ -2251,7 +2538,7 @@ index d9acc50..5814bb2 100644
 +	// Speed Racer port: rain over the finished 3D.
 +	struct
 +	{
-+		Vulkan::Program *read = nullptr, *shade = nullptr, *rain = nullptr, *write = nullptr, *glass = nullptr;
++		Vulkan::Program *read = nullptr, *shade = nullptr, *space = nullptr, *rain = nullptr, *write = nullptr, *glass = nullptr;
 +		Vulkan::ImageHandle scene, depth, light, grey, streaks, roof, water, white;
 +		Vulkan::BufferHandle heard;
 +		float race = -1.0f;

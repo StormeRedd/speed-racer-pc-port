@@ -28,8 +28,8 @@ namespace Largada
         public bool Finished { get { return Text("pronto") != null; } }
         public bool NoCard { get { return Text("erro") != null; } }
 
-        // Medido no PC em que o jogo foi feito: o desenho do teste leva 5,5 ms, a corrida mais pesada (8 carros, chuva) 8,2 ms;
-        // a conta do processador leva 21,9 ms, a parte dele na corrida 5,5 ms.
+        public bool Busy { get { return Number("ocupado") >= 25 || Number("placaocupada") >= 25; } } // outro programa pesado aberto durante o teste
+
         double Pixels
         {
             get
@@ -38,49 +38,88 @@ namespace Largada
                 return x > 0 && double.TryParse(size.Substring(0, x), out w) && double.TryParse(size.Substring(x + 1), out h) ? w * h : 1920.0 * 1080;
             }
         }
-        double Card(int samples)
-        {
-            double most = 8.2 * Number("quadro8") / 5.5;
-            return most * (0.32 + 0.085 * samples) + 0.3 * most / 8.2 * Math.Max(0, Pixels / (1920.0 * 1080) - 1);
-        }
-        double Processor { get { double threads = Number("nucleos"); return 5.5 * Number("cpu") / 21.9 * (threads <= 2 ? 2 : threads <= 4 ? 1.35 : 1); } }
 
-        public int Rate { get; private set; }
-        public int Samples { get; private set; }
-        public double Spare { get; private set; } // o que sobra do tempo de um quadro, em ms
+        // Medido no PC em que o jogo foi feito (RTX 5070, Ryzen 9 5900X), com 8 carros: a corrida pesa na placa um tanto de vezes o desenho do teste,
+        // em cada nitidez, e o processador leva um tempo fixo por quadro. Os dois trabalham ao mesmo tempo: vale o mais lento, e um pouco do outro. (Conferido de 1x a 16x, com sol e com chuva: erra até 5%.)
+        const double CardRain = 1.8, CardSun = 1.62, CpuSun = 0.905, CpuTest = 21.5;
+        double Test(int samples)
+        {
+            double t = Number("quadro" + samples);
+            return t > 0 ? t : samples == 16 ? Number("quadro8") * 2 : 0; // placa que nunca usaria 16x: não foi medida
+        }
+        // O tempo do processador por quadro: uma parte só ele faz sozinha, a outra se divide pelos núcleos (medido com 2, 4 e 12 núcleos).
+        double Processor
+        {
+            get
+            {
+                double together = Number("juntos"), threads = Number("nucleos");
+                if (together <= 0) together = Math.Min(7, Math.Max(1, threads * 0.8));
+                return (4.9 + 10.1 / together) * Number("cpu") / CpuTest;
+            }
+        }
+        // Quantos quadros por segundo este PC faz na corrida.
+        public double Fps(int samples, bool rain)
+        {
+            double card = Test(samples) * (rain ? CardRain : CardSun) + 0.2 * Test(1) / 2.24 * Math.Max(0, Pixels / (1920.0 * 1080) - 1), cpu = Processor * (rain ? 1 : CpuSun);
+            return card <= 0 ? 0 : 1000 / Math.Pow(Math.Pow(card, 3) + Math.Pow(cpu, 3), 1 / 3.0);
+        }
+
+        // As quatro pistas do espaço são maiores: o processador trabalha mais por quadro (medido nas quatro, com a tempestade de cada uma). A margem conta 12 carros.
+        const double CpuSpace = 1.25, CardSpace = 1.7;
+        public double Space(int samples)
+        {
+            double card = Test(samples) * CardSpace + 0.2 * Test(1) / 2.24 * Math.Max(0, Pixels / (1920.0 * 1080) - 1), cpu = Processor * CpuSpace;
+            return card <= 0 ? 0 : 1000 / Math.Pow(Math.Pow(card, 3) + Math.Pow(cpu, 3), 1 / 3.0);
+        }
+
         public bool ScreenHolds { get; private set; } // o monitor é que só mostra 60
-        public string Verdict { get; private set; }
+        public Level[] Levels { get; private set; }
+        public Level Best { get; private set; }
 
         public void Decide()
         {
             double top = Math.Max(Number("hz"), Number("hzmaximo"));
             ScreenHolds = top > 0 && top < 100;
-            Rate = 60; Samples = 1;
-            if (NoCard || Number("quadro8") <= 0) { Verdict = "Seu PC é mais simples: deixei tudo no leve para a corrida não travar."; return; }
-            if (!ScreenHolds && Processor <= 8.6)
+            bool few = Number("video") > 0 && Number("video") < 2000 && Number("memoria") < 7500, measured = !NoCard && Number("quadro8") > 0;
+            Levels = new[] {
+                new Level("Fraco", "imagem leve", new[] { "Serrilhado", "1", "Realce", "0", "Luzes", "0", "Reflexo", "0", "Velocidade", "50", "Barreira", "50", "Batidas", "50", "Lente", "50", "Detalhes", "0", "TexturasNitidas", "false", "Texturas", few ? "false" : "true" }),
+                new Level("Médio", "imagem boa", new[] { "Serrilhado", "2", "Realce", "25", "Luzes", "60", "Reflexo", "60", "Velocidade", "100", "Barreira", "100", "Batidas", "100", "Lente", "100", "Detalhes", "50", "TexturasNitidas", "true", "Texturas", few ? "false" : "true" }),
+                new Level("Alto", "tudo ligado", new[] { "Serrilhado", "2", "Realce", "25", "Luzes", "60", "Reflexo", "100", "Velocidade", "100", "Barreira", "100", "Batidas", "100", "Lente", "100", "Detalhes", "100", "TexturasNitidas", "true", "Texturas", "true" }),
+                new Level("Ultra", "tudo no máximo", new[] { "Serrilhado", "3", "Realce", "50", "Luzes", "100", "Reflexo", "150", "Velocidade", "150", "Barreira", "100", "Batidas", "100", "Lente", "160", "Detalhes", "100", "TexturasNitidas", "true", "Texturas", "true" }) };
+            // Do mais nítido para o mais leve de cada nível: fica o primeiro que o PC segura na corrida mais pesada; se nenhum, o último.
+            int[][] tries = { new[] { 60, 2, 60, 1 }, new[] { 120, 4, 120, 2, 60, 4, 60, 2 }, new[] { 120, 8, 120, 4, 60, 16, 60, 8, 60, 4 }, new[] { 120, 16, 120, 8 } };
+            if (ScreenHolds) tries = new[] { tries[0], new[] { 60, 4, 60, 2 }, new[] { 60, 8, 60, 4 }, new[] { 60, 16 } };
+            Best = Levels[0];
+            for (int i = 0; i < Levels.Length; i++)
             {
-                foreach (int n in new[] { 8, 4 }) if (Card(n) <= 7.8) { Rate = 120; Samples = n; break; }
-                if (Rate == 60 && Card(2) <= 9.2) { Rate = 120; Samples = 2; } // sem os detalhes da pista ainda sobra um pouco
+                Level l = Levels[i];
+                for (int k = 0; k < tries[i].Length && !l.Fits; k += 2)
+                {
+                    l.Rate = tries[i][k]; l.Samples = tries[i][k + 1];
+                    l.Rain = Fps(l.Samples, true); l.Sun = Fps(l.Samples, false); l.Space = Space(l.Samples);
+                    l.Fits = measured && l.Rain >= l.Rate * 1.04 && (l.Samples < 16 || Number("video") >= 5500);
+                }
+                if (l.Fits) Best = l;
             }
-            // Em 60 há o dobro do tempo por quadro: quem tem placa forte e monitor de 60 Hz ganha a imagem mais nítida que existe.
-            if (Rate == 60)
-                foreach (int n in new[] { 16, 8, 4, 2 }) if (Card(n) <= (n == 16 ? 13.9 : 14.5)) { Samples = n; break; }
-            Spare = (Rate == 120 ? 7.8 : 14.5) - Card(Samples);
-            Verdict = Rate == 120 ? (Samples == 8 ? "Seu PC é muito forte: 120 quadros por segundo com tudo no máximo." : Samples == 4 ? "Seu PC é forte: 120 quadros por segundo com tudo ligado."
-                                   : "Seu PC é bom: 120 quadros por segundo, com a imagem um pouco mais leve.")
-                    : Samples >= 4 ? "O melhor para o seu PC é 60 quadros por segundo, com a imagem caprichada." : Samples == 2 ? "O melhor para o seu PC é 60 quadros por segundo, com a imagem mais leve."
-                    : "Seu PC é mais simples: deixei tudo no leve para a corrida não travar.";
         }
+    }
+
+    // Um nível de imagem, e o que este PC faz com ele.
+    public class Level
+    {
+        public string Name, Look;
+        public int Rate, Samples;
+        public double Rain, Sun, Space; // quadros por segundo que o PC consegue
+        public bool Fits;
+        readonly string[] picture;
+        public Level(string name, string look, string[] values) { Name = name; Look = look; picture = values; }
 
         // Os mesmos nomes das opções. A resolução fica no automático: começa no que o teste achou e o jogo continua cuidando na corrida.
         public string[] Values()
         {
-            // Medido na corrida com chuva: os efeitos quase não pesam, os detalhes da pista pesam uns 4%, alisar as bordas no máximo 0,2 ms por tela de 1920x1080.
-            bool weak = Samples == 1, some = !weak || Spare >= 1.5, full = Samples >= 4 || (!weak && Spare >= (Rate == 120 ? 0.9 : 2));
-            string effects = full ? "100" : "50";
-            return new[] { "Amostras", "0", "Quadros", Rate.ToString(), "Serrilhado", weak ? "1" : Samples >= 4 && Spare >= 0.2 * Pixels / (1920.0 * 1080) ? "3" : "2", "Realce", some ? "25" : "0", "Luzes", some ? "60" : "0",
-                           "Reflexo", full ? "100" : some ? "60" : "0", "Velocidade", some ? "100" : "50", "Barreira", effects, "Batidas", effects, "Detalhes", full ? "100" : some ? "50" : "0", "TexturasNitidas", weak ? "false" : "true",
-                           "Texturas", Number("video") > 0 && Number("video") < 2000 && Number("memoria") < 7500 ? "false" : "true", "VSync", "true", "Monitor", "true" };
+            var all = new List<string> { "Amostras", "0", "Quadros", Rate.ToString(), "VSync", "true", "Monitor", "true" };
+            all.AddRange(picture);
+            return all.ToArray();
         }
     }
 
@@ -88,7 +127,7 @@ namespace Largada
     {
         string firstSamples; // com quantas amostras o automático começa, depois de analisar
         PcReport pcReport;
-        bool firstTime, stopped;
+        bool firstTime, stopped, fresh; // fresh: acabou de baixar, ainda não escolheu nada
         Process measuring;
         StackPanel findings;
         Button analyse;
@@ -96,7 +135,7 @@ namespace Largada
         void AddAnalysis(StackPanel rows)
         {
             analyse = new Button { Background = Hex("#E3342F"), HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 150, IsEnabled = Ready };
-            AddRow(rows, "Analise minhas configurações", "Testa a placa de vídeo, o processador, a memória e o monitor e já deixa o jogo configurado para o seu PC, online e offline. Leva uns 6 segundos.", analyse);
+            AddRow(rows, "Analise minhas configurações", "Testa a placa de vídeo, o processador, a memória e o monitor e mostra quantos quadros por segundo o seu PC faz em cada nível: fraco, médio, alto e ultra. Leva uns 10 segundos.", analyse);
             ToTop(rows);
             findings = new StackPanel { Margin = new Thickness(0, 0, 0, 10), Visibility = Visibility.Collapsed };
             rows.Children.Insert(1, findings);
@@ -109,7 +148,7 @@ namespace Largada
         public void Analyse()
         {
             if (measuring != null || !Ready) return;
-            firstTime = stopped = false;
+            fresh = firstTime; firstTime = stopped = false;
             pcReport = null;
             if (pc.Running()) { Failed(); return; }
             string file = File_(pc.Folder);
@@ -136,7 +175,9 @@ namespace Largada
                 measuring.Dispose(); measuring = null;
                 if (stopped) { pcReport = null; ShowFindings(); return; }
                 if (pcReport == null || !pcReport.Finished) { pcReport = null; Failed(); return; }
-                Configure();
+                pcReport.Decide();
+                if (fresh) Configure(pcReport.Best);
+                else { ShowFindings(); Say("Footer", L.T("Pronto. Suas opções continuam iguais: clique em Usar no nível que você quiser."), Good); }
             };
             look.Start();
             Say("Footer", L.T("Analisando..."), Dim);
@@ -153,12 +194,18 @@ namespace Largada
 
         void Failed() { ShowFindings(); Say("Footer", L.T("Não consegui fazer o teste. Feche o jogo e tente de novo."), Bad); }
 
-        void Configure()
+        bool Uses(Level l)
         {
-            pcReport.Decide();
-            string[] v = pcReport.Values();
+            string[] v = l.Values();
+            for (int i = 0; i < v.Length; i += 2) if (Array.Find(settings, delegate(Setting s) { return s.Key == v[i]; }).Value != v[i + 1]) return false;
+            return firstSamples == l.Samples.ToString();
+        }
+
+        void Configure(Level l)
+        {
+            string[] v = l.Values();
             for (int i = 0; i < v.Length; i += 2) Array.Find(settings, delegate(Setting s) { return s.Key == v[i]; }).Value = v[i + 1];
-            firstSamples = pcReport.Samples.ToString();
+            firstSamples = l.Samples.ToString();
             bool saved = SaveAll(false);
             if (tab == "Video") { ShowOptions(); KeepFocus(); }
             if (saved) Say("Footer", L.T("Jogo configurado para o seu PC. Já está salvo."), Good);
@@ -179,22 +226,39 @@ namespace Largada
             Finding("Monitor", size == "" ? null : r.Number("hzmaximo") > r.Number("hz") + 1 ? L.F("{0}, em {1} Hz de até {2} Hz", size, r.Text("hz"), r.Text("hzmaximo")) : size + ", " + r.Text("hz") + " Hz");
             Finding("Placa de vídeo", r.NoCard ? "?" : r.Text("quadro8") != null || r.Finished ? r.Text("placa") : null);
             if (measuring != null || !r.Finished) return;
-            Note(r.Verdict, Good, true);
-            // O que ficou escolhido, com os mesmos nomes das opções.
-            foreach (string key in new[] { "Quadros", "Amostras", "Serrilhado", "Detalhes", "Reflexo", "Luzes", "Batidas", "Texturas" })
-            {
-                Setting s = Array.Find(settings, delegate(Setting one) { return one.Key == key; });
-                string value = key == "Amostras" ? L.F("Automática, começa em {0}x", r.Samples) : s.IsSwitch ? L.T(s.Value == "true" ? "Ligado" : "Desligado") : null;
-                if (value == null) foreach (Choice o in s.Choices) if (o.Value == s.Value) { value = L.T(o.Label); int dot = value.IndexOf(" · "); if (dot > 0) value = value.Substring(0, dot); }
-                Finding(key == "Texturas" ? "Texturas" : s.Title, value ?? s.Value);
-            }
+            Note(L.F("Seu PC é de nível {0}.", L.T(r.Best.Name)), Good, true);
+            if (!r.NoCard) for (int i = r.Levels.Length - 1; i >= 0; i--) LevelRow(r.Levels[i], r.Levels[i] == r.Best);
             if (r.NoCard) Note("A placa de vídeo não respondeu ao teste. Atualize o driver dela e analise de novo.", Warn, false);
             if (r.ScreenHolds) Note(L.F("Seu monitor mostra até {0} Hz, por isso ficou em 60.", r.Text("hzmaximo")), Dim, false);
-            else if (r.Rate == 120 && r.Number("hz") + 1 < 120) Note(L.F("Seu monitor chega a {0} Hz, mas está em {1} Hz. Em tela cheia ou janela sem borda, o jogo muda sozinho na corrida.", r.Text("hzmaximo"), r.Text("hz")), Dim, false);
+            else if (r.Best.Rate == 120 && r.Number("hz") + 1 < 120) Note(L.F("Seu monitor chega a {0} Hz, mas está em {1} Hz. Em tela cheia ou janela sem borda, o jogo muda sozinho na corrida.", r.Text("hzmaximo"), r.Text("hz")), Dim, false);
+            if (r.Busy) Note(L.F("Outros programas estão usando {0}% do processador e {1}% da placa de vídeo, e isso baixa as contas. Feche tudo e analise de novo.", r.Text("ocupado"), r.Text("placaocupada")), Warn, true);
             if (r.Number("bateria") > 0) Note("O notebook está na bateria e fica mais lento assim. Ligue na tomada e analise de novo.", Warn, false);
             if (r.Number("livre") > 0 && r.Number("livre") < 1500) Note("Há pouca memória livre. Feche outros programas antes de jogar.", Warn, false);
             Note("Se uma corrida pesar, o jogo alivia a imagem sozinho para não travar.", Dim, false);
         }
+
+        // Uma linha por nível: o que ele usa, quantos quadros este PC faz e o botão para usar.
+        void LevelRow(Level l, bool best)
+        {
+            var g = new Grid { Margin = new Thickness(0, 7, 0, 7) };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(128) });
+            var name = new TextBlock { Text = L.T(l.Name), FontWeight = FontWeights.Bold, FontSize = 16, Foreground = best ? Good : l.Fits ? Ink : Dim, VerticalAlignment = VerticalAlignment.Center };
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+            text.Children.Add(new TextBlock { Text = L.F("{0} FPS, resolução {1}x, {2}", l.Rate, l.Samples, L.T(l.Look)) + (best ? " · " + L.T("o melhor para o seu PC") : ""), TextWrapping = TextWrapping.Wrap });
+            text.Children.Add(new TextBlock { Text = L.F(l.Fits || best ? "Seu PC faz uns {0} FPS com sol e {1} na chuva forte." : "Pesado: seu PC faz uns {0} FPS com sol e {1} na chuva forte.", Round(l.Sun), Round(l.Rain)), Foreground = l.Fits || best ? Dim : Warn, FontSize = 13, TextWrapping = TextWrapping.Wrap });
+            if (l.Space > 0) text.Children.Add(new TextBlock { Text = L.F("Nas pistas do espaço, perto de {0} FPS.", Round(l.Space)), Foreground = Dim, FontSize = 13, TextWrapping = TextWrapping.Wrap });
+            bool now = Uses(l);
+            var use = new Button { Content = L.T(now ? "Em uso" : "Usar"), IsEnabled = !now, MinWidth = 100, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            if (best && !now) use.Background = Hex("#E3342F");
+            System.Windows.Automation.AutomationProperties.SetName(use, L.T("Usar") + " " + L.T(l.Name));
+            use.Click += delegate { Configure(l); ShowFindings(); };
+            Grid.SetColumn(text, 1); Grid.SetColumn(use, 2);
+            g.Children.Add(name); g.Children.Add(text); g.Children.Add(use);
+            findings.Children.Add(new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 1, 0, 0), Child = g });
+        }
+        static int Round(double fps) { return (int)Math.Round(fps / 5) * 5; }
 
         void Finding(string what, string found)
         {

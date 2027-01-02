@@ -1,5 +1,6 @@
 #include "sr_fast.h"
 #include "sr_calls.h"
+#include "sr_physics.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -17,8 +18,8 @@ namespace
     bool g_running = false, g_again = false;
     uint32_t g_back = 0u;
 
-    uint32_t word(const uint8_t *rdram, uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x3FFFFFCu), 4); return v; }
-    void put(uint8_t *rdram, uint32_t a, uint32_t v) { std::memcpy(rdram + (a & 0x3FFFFFCu), &v, 4); }
+    uint32_t word(const uint8_t *rdram, uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x7FFFFFCu), 4); return v; }
+    void put(uint8_t *rdram, uint32_t a, uint32_t v) { std::memcpy(rdram + (a & 0x7FFFFFCu), &v, 4); }
 
     // What makes each kind of blow (it asks the game for the memory).
     uint32_t maker(uint32_t kind)
@@ -36,10 +37,11 @@ namespace
         if (c.part == 1)
         {
             const uint32_t blow = GPR_U32(ctx, 2);
-            if (blow >= 0x100000u && blow < 0x4000000u)
+            if (blow >= 0x100000u && blow < 0x8000000u)
             {
                 uint32_t points; std::memcpy(&points, &c.points, 4);
                 put(rdram, blow + 0xCu, points);
+                srphysics::blow(rdram, c.kind, c.a0, c.a1, c.points);
                 c = {word(rdram, word(rdram, blow) + 8u), blow, 0u, 0u, 0.0f, 2};
                 return;
             }

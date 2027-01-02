@@ -33,6 +33,8 @@ namespace srpaint
     void ring(float x, float y, float r, float thick, float from, float to, Color color, int parts = 40);
     float text(float x, float y, const std::string &words, float cap, Color color = kWhite, Letters kind = Plain, char at = 'l', bool dark = false, float wide = 0.0f); // y: the top of the capitals, cap: their height
     float width(const std::string &words, float cap, Letters kind = Plain, float wide = 0.0f);
+    enum Flair { Flat, Neon, Blend, Metal, Fire, Ice, Rainbow, Shine, Twin, Tube, Lamps, Volt, Gold, Holo, Comic, Rush, kFlairs }; // how a player's title is written
+    float flair(float x, float y, const std::string &words, float cap, int style, Color one, Color two, double t, char at = 'l'); // in the slanted letters; t: the time, some of them move
     int count(const std::string &words);      // letters, not bytes
     bool writes(int letter);                  // the letter is among those of the game
 

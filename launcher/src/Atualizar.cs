@@ -51,7 +51,7 @@ namespace Largada
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             if (theirs == mine || !long.TryParse(ini.Get(Section, "Tamanho") ?? "", out size)) return false;
-            var d = new Download(ini.Get(Section, "Link") ?? "", size, sha, Path.Combine(game, "atualizacao-" + (sha.Length >= 8 ? sha.Substring(0, 8) : "0") + ".part"), "da atualização", size * 5);
+            var d = new Download(ini.Get(Section, "Link") ?? "", size, sha, Path.Combine(game, "atualizacao-" + (sha.Length >= 8 ? sha.Substring(0, 8) : "0") + ".part"), "da atualização", size * 2);
             if (!d.Complete) return false;
             Latest = latest; File = d;
             News = (ini.Get(Section, "Novidades-" + L.Codes[L.Now]) ?? ini.Get(Section, "Novidades") ?? "").Trim();

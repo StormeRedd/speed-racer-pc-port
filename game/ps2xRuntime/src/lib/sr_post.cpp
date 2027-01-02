@@ -1,4 +1,5 @@
 #include "sr_post.h"
+#include "sr_mods.h"
 #include "rlgl.h"
 #include <algorithm>
 #include <cstdlib>
@@ -234,7 +235,8 @@ void main()
     // Wide bright places are held back so that they do not tire the eyes; small ones (letters, lamps) keep their light.
     float wide = smoothstep(0.55, 0.95, lw), here = smoothstep(0.60, 1.0, max(c.r, max(c.g, c.b)));
     // Only in a race: the menus are white on purpose.
-    c *= 1.0 - vec3(0.23, 0.265, 0.315) * amount * wide * here * race; // sunlight rather than grey
+    vec3 held = mix(vec3(0.23, 0.265, 0.315), vec3(0.300, 0.245, 0.170), clamp(race - 1.0, 0.0, 1.0)); // sunlight rather than grey; on the world of ice its snow stays cold
+    c *= 1.0 - held * amount * wide * here * min(race, 1.0);
     c = mix(c, pow(clamp(c, 0.0, 1.0), vec3(0.88)), min(amount * 1.4, 1.0) * (1.0 - wide)); // the darker parts a touch lighter
     vec3 glow = (n.rgb * n.a * 0.10 + w.rgb * w.a * 0.22) * (1.0 - 0.85 * wide);
     c = 1.0 - (1.0 - clamp(c, 0.0, 1.0)) * (1.0 - clamp(glow * amount, 0.0, 1.0));
@@ -400,7 +402,7 @@ namespace
         const float texel[2] = {1.0f / static_cast<float>(image.width), 1.0f / static_cast<float>(image.height)};
         SetShaderValue(g_light.shader, g_light.texel, texel, SHADER_UNIFORM_VEC2);
         SetShaderValue(g_light.shader, g_light.amount, &amount, SHADER_UNIFORM_FLOAT);
-        g_raceNow += std::clamp((g_race ? 1.0f : 0.0f) - g_raceNow, -0.04f, 0.04f); // no jump from one to the other
+        g_raceNow += std::clamp((g_race ? srmods::track() == 8 ? 2.0f : 1.0f : 0.0f) - g_raceNow, -0.04f, 0.04f); // no jump from one to the other
         SetShaderValue(g_light.shader, g_raceAt, &g_raceNow, SHADER_UNIFORM_FLOAT);
         BeginShaderMode(g_light.shader);
         SetShaderValueTexture(g_light.shader, g_near, *found[0]);

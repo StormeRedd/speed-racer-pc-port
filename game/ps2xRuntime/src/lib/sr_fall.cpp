@@ -21,7 +21,7 @@
 
 namespace
 {
-    constexpr int kScheme = 2; // one more when what is left out by now is worth trying again
+    constexpr int kScheme = 3; // one more when what is left out by now is worth trying again
     std::atomic<bool> g_on{false}, g_early{true}, g_fell{false};
     std::atomic<unsigned> g_pictures{0u};
     std::atomic<ULONGLONG> g_beat{0u}; // the last sign of life of the game itself; the window goes on without it
@@ -51,10 +51,11 @@ namespace
             WriteFile(out(), text, static_cast<DWORD>(n), &done, nullptr);
     }
 
+    int g_good = 0, g_wait = 4; // how often it opened well without the parts left out, and after how many times they are tried again
     void write(const char *state, const char *why)
     {
         char text[760];
-        const int n = std::snprintf(text, sizeof(text), "esquema=%d\r\ndesligado=%u\r\nsuspeita=%u\r\ntentado=%u\r\nestado=%s\r\nvezes=%d\r\ncedo=%d\r\nmotivo=%s\r\n", kScheme, g_off, g_guess, g_tried, state, g_times, g_early.load() ? 1 : 0, why);
+        const int n = std::snprintf(text, sizeof(text), "esquema=%d\r\ndesligado=%u\r\nsuspeita=%u\r\ntentado=%u\r\nbons=%d\r\nespera=%d\r\nestado=%s\r\nvezes=%d\r\ncedo=%d\r\nmotivo=%s\r\n", kScheme, g_off, g_guess, g_tried, g_good, g_wait, state, g_times, g_early.load() ? 1 : 0, why);
         const HANDLE f = CreateFileW(g_file, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (f == INVALID_HANDLE_VALUE)
             return;
@@ -229,7 +230,7 @@ namespace
         std::transform(w.begin(), w.end(), w.begin(), [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c); });
         unsigned part = 0u;
         if (has(w, "preparando"))
-            part = has(w, "wshade") || has(w, "wread") || has(w, "wwrite") || has(w, "drops") ? unsigned(srfall::Weather) : unsigned(srfall::Prepare);
+            part = has(w, "wshade") || has(w, "wspace") || has(w, "wread") || has(w, "wwrite") || has(w, "drops") ? unsigned(srfall::Weather) : unsigned(srfall::Prepare);
         else if (has(w, "atio6axx") || has(w, "atig6pxx") || has(w, "atioglxx") || has(w, "opengl32") || has(w, "nvoglv64") || has(w, "icd64"))
             part = srfall::Share;
         if (early && (part == 0u || (g_off & part) == part))
@@ -278,6 +279,8 @@ namespace srfall
             g_guess = static_cast<unsigned>(std::atoi(last["suspeita"].c_str())) & g_off;
             g_tried = static_cast<unsigned>(std::atoi(last["tentado"].c_str())) & 15u;
             const std::string &state = last["estado"];
+            g_good = std::max(0, std::atoi(last["bons"].c_str())); g_wait = std::clamp(std::atoi(last["espera"].c_str()), 4, 64);
+            const unsigned before = g_off;
             g_times = std::atoi(last["vezes"].c_str());
             if (state == "caiu")
                 g_off |= suspect(last["motivo"], last["cedo"] != "0");
@@ -287,7 +290,10 @@ namespace srfall
             {
                 g_times = 0;
                 if (g_guess) { g_off &= ~g_guess; g_tried |= g_guess; g_guess = 0u; std::fprintf(stderr, "[safe] it opened well: what was only suspected is tried again\n"); }
+                // Nothing is given up for good: a game that somebody stopped twice while it was opening stayed without its weather and its new textures forever. A computer that really falls with them is asked ever less often.
+                else if (g_off && ++g_good >= g_wait) { std::fprintf(stderr, "[safe] it opened well %d times: everything is tried again\n", g_good); g_off = 0u; g_good = 0; g_wait = std::min(g_wait * 2, 64); }
             }
+            if (g_off & ~before) g_good = 0;
         }
         g_on = true;
         SetUnhandledExceptionFilter(fell);
@@ -354,4 +360,37 @@ namespace srfall
         g_times = 0;
         write(g_early ? "fechou" : "bem", "");
     }
+}
+
+// Tests: which function of the game writes a place of its memory (the processor's own watch, on this thread).
+namespace
+{
+    LONG CALLBACK wrote(EXCEPTION_POINTERS *e)
+    {
+        static int kinds = 0; static uintptr_t seen[24] = {};
+        if (e->ExceptionRecord->ExceptionCode == 0xE0535257u)
+        {
+            e->ContextRecord->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
+            e->ContextRecord->Dr0 = e->ExceptionRecord->ExceptionInformation[0]; e->ContextRecord->Dr7 = 0x000D0001u; e->ContextRecord->Dr6 = 0;
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+        if (e->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !(e->ContextRecord->Dr6 & 1u)) return EXCEPTION_CONTINUE_SEARCH;
+        e->ContextRecord->Dr6 = 0;
+        const uintptr_t at = e->ContextRecord->Rip, base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        bool known = false; for (int i = 0; i < kinds; ++i) known = known || seen[i] == at;
+        if (!known && kinds < 24)
+        {
+            seen[kinds++] = at; void *up[16] = {}; const int n = RtlCaptureStackBackTrace(0, 16, up, nullptr);
+            std::fprintf(stderr, "[wrote] %llx from", static_cast<unsigned long long>(at - base + 0x140000000ull));
+            for (int i = 0; i < n; ++i) std::fprintf(stderr, " %llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(up[i]) - base + 0x140000000ull));
+            std::fprintf(stderr, "\n");
+        }
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+}
+void srWhoWrites(const void *at)
+{
+    static const bool once = AddVectoredExceptionHandler(1, wrote) != nullptr; (void)once;
+    const ULONG_PTR a[1] = {reinterpret_cast<ULONG_PTR>(at)};
+    RaiseException(0xE0535257u, 0, 1, a);
 }

@@ -203,7 +203,7 @@
             const float a = (a0 + (a1 - a0) * (needle / 4.0f + shake)) * 0.0174533f, c = std::cos(a), s_ = std::sin(a); srpaint::shape({{cx - s_ * 13, cy + c * 13}, {cx + c * (R - 60), cy + s_ * (R - 60)}, {cx + s_ * 13, cy - c * 13}, {cx - c * 26, cy - s_ * 26}}, {255, 70, 50, 255}); disc(cx, cy, 30, {240, 244, 236, 255}, {255, 70, 50, 255}, 5); const float q = chosen(0.2); push(0, 0, q, 1.3f - 0.3f * q, cx, cy + 106); text(cx, cy + 62, "0" + number(on + 1), 88, kWhite, Slanted, 'c', true); pop(); pop();
         }
         { static const int cars[] = {2, 19, 18, 0}; const float s = std::min(in(2), chosen(0.35)); srpaint::glow(1420, 900, 330, 130, faded(t.gl, 0.42f)); for (const int c : cars) if (c != cars[on]) srpaint::stand(32 + c, 0, 0, 10, false, 0.0f); srpaint::stand(32 + cars[on], 1420 + 380 * (1 - s), 972, 460, false, s); }
-        static const struct { const char *name, *sub; } what[] = {{"Categoria 1", "Para come\u00E7ar: d\u00E1 tempo de fazer cada curva"}, {"Categoria 2", "Mais r\u00E1pida, os rivais apertam"}, {"Categoria 3", "Muito r\u00E1pida: use bem o turbo"}, {"Categoria 4 (espelho)", "A mais dif\u00EDcil, com as pistas ao contr\u00E1rio"}};
+        static const struct { const char *name, *sub; } what[] = {{"Categoria 1", "Para come\u00E7ar: d\u00E1 tempo de fazer cada curva"}, {"Categoria 2", "Mais r\u00E1pida, os rivais apertam"}, {"Categoria 3", "Muito r\u00E1pida: use bem o turbo"}, {"Categoria 4 (espelho)", "A mais dif\u00EDcil, com as pistas espelhadas"}};
         std::vector<Line> lines; for (int k = 0; k < 4; ++k) lines.push_back({T(what[k].name), lockedAt(p.facts, k) ? T("Ven\u00E7a a categoria anterior para abrir") : T(what[k].sub), lockedAt(p.facts, k)});
         linesOf(lines, on, 220, 150, 168, 4, [&](int k, float x, float y, float w, bool this1) { text(x + 118, y + 42, number(k + 1), 66, this1 ? t.vl : t.v1, Slanted, 'c'); for (int j = 0; j < 4; ++j) { const float a = x + w - 130 + 28.0f * float(j), b = y + 122; srpaint::shape({{a, b}, {a + 22, b}, {a + 18, b + 12}, {a - 4, b + 12}}, j <= k ? (this1 ? t.vl : t.v1) : Color{60, 66, 72, 255}); } });
         keysOf();
@@ -217,7 +217,7 @@
         std::vector<Line> lines; for (int k = 0; k < n; ++k) lines.push_back({T(cups[size_t(k)].name), lockedAt(open, k) ? std::string(T("Ven\u00E7a o campeonato anterior para abrir")) : F("{0} corridas", cups[size_t(k)].n), lockedAt(open, k)});
         const int most = std::min(n, 6); linesOf(lines, on, 210, 116, 128, most, [&](int k, float x, float y, float, bool this1) { text(x + 82, y + 38, number(k + 1), 42, this1 ? t.vl : t.v1, Slanted, 'c'); });
         const Cup &c = cups[size_t(on)]; const float h = std::min(196.0f, (720.0f - 14.0f * float(c.n - 1)) / float(c.n)), step = h + 14; static const char *const kLen[] = {"Curto", "M\u00E9dio", "Longo"};
-        { const Slide s(240, 0, in(1)); emblem(srpaint::Laurel, 1800, 112, 62); fitted(1716, 78, T(c.name), 34, 640, kWhite, Slanted, 'r', true); fitted(1716, 128, level == 3 ? T("As pistas ao contr\u00E1rio") : T("As corridas, na ordem"), 16, 640, soft(), Plain, 'r', true); }
+        { const Slide s(240, 0, in(1)); emblem(srpaint::Laurel, 1800, 112, 62); fitted(1716, 78, T(c.name), 34, 640, kWhite, Slanted, 'r', true); fitted(1716, 128, level == 3 ? T("As pistas espelhadas") : T("As corridas, na ordem"), 16, 640, soft(), Plain, 'r', true); }
         for (int k = 0; k < c.n; ++k)
         {
             const float s = std::min(in(2 + k), since(g_selAt, 0.05 * k, 0.24)), y = 206 + step * float(k), w = 700, x = 1862 - w - h * 0.38f - (float(k) * 0.0f), X = std::max(edge(y + h) + 60, x) + 220 * (1 - s); const int track_ = c.races[k][0]; push(0, 0, s);
@@ -302,16 +302,16 @@
 
     // --- before the race: the track, its route, the driver, and whether all is right
     std::string modeName(const std::string &m) { return T(m == "Championship" ? "Campeonato" : m == "TimeTrial" ? "Tomada de tempo" : "Uma corrida"); }
-    int trackAt(const Place &p) { return p.track.size() == 3 ? std::clamp(p.track[2] - '1', 0, 5) : 0; }
+    int trackAt(const Place &p) { return p.track.size() == 3 ? std::clamp(std::atoi(p.track.c_str() + 1) - 1, 0, srroom::kTrackKinds - 1) : 0; }
     void sideArrows(float y = 520, float far_ = 884) { const Slide s(0, 60, in(4)); for (const float e : {-1.0f, 1.0f}) { const float x = 960 + e * far_, m = 3.0f * float(std::sin(now() * 6.0)); srpaint::slat(x - 34, y - 30, 60, 60, g_th->v0, g_th->v1, g_th->vl, 2.4f); chevron(x + (e < 0 ? 12.0f : -6.0f) + e * m, y, 12, kPure, e < 0); } }
     void tracksMenu(const Place &p)
     {
-        static const char *const about[] = {"Pista met\u00E1lica e iluminada, com rampas que se cruzam no alto.", "Deserto colorido com esfinge, palmeiras e uma volta enorme no ar.", "Montanhas de neve e gelo, com curvas largas.", "Est\u00E1dio coberto por uma c\u00FApula: l\u00E1 dentro n\u00E3o chove nem neva.", "Cidade cheia de letreiros e luzes, com a torcida dos dois lados.", "Base de foguetes no meio das rochas, com uma volta completa no ar."};
+        static const char *const about[] = {"Pista met\u00E1lica e iluminada, com rampas que se cruzam no alto.", "Deserto colorido com esfinge, palmeiras e uma volta enorme no ar.", "Montanhas de neve e gelo, com curvas largas.", "Est\u00E1dio coberto por uma c\u00FApula: l\u00E1 dentro n\u00E3o chove nem neva.", "Cidade cheia de letreiros e luzes, com a torcida dos dois lados.", "Base de foguetes no meio das rochas, com uma volta completa no ar."}; constexpr int N = srroom::kTrackKinds; static_assert(std::size(about) == size_t(kFirstSpace)); constexpr float Nf = float(N);
         const auto facts = split(p.facts); const int on = trackAt(p); const std::string open = facts.size() > 2 ? facts[2] : std::string(); const Theme &t = kThBlue; backOf(kThBlue, 0.46f, false); srglobe::Look l; l.x = 1360; l.y = 470; l.r = 310; srglobe::want(l); srglobe::draw({}); ground(810); bright(18, 41, leftEdge(), rightEdge(), 180, 800, {150, 215, 255, 200});
-        static float at = -1.0f; if (at < 0) at = float(on); { const float d = std::remainder(float(on) - at, 6.0f); float z = 0.0f; ease(z, d, 11.0f); at = std::fmod(at + z + 6.0f, 6.0f); }
+        static float at = -1.0f; if (at < 0) at = float(on); { const float d = std::remainder(float(on) - at, Nf); float z = 0.0f; ease(z, d, 11.0f); at = std::fmod(at + z + Nf, Nf); }
         named(T("ESCOLHA A PISTA"), F("{0}, categoria {1}", modeName(facts.size() > 1 ? facts[1] : std::string()), std::max(1, std::atoi(facts[0].c_str()))), 1500); ringLight(960, 832, 430, 46);
         static const float X[] = {0, 610, 850, 1010}, W[] = {860, 400, 250, 120}, H[] = {480, 330, 230, 120}; const auto on_ = [](const float *q, float d) { const int i = std::clamp(int(d), 0, 2); const float k = std::min(1.0f, d - float(i)); return q[i] + (q[i + 1] - q[i]) * k; };
-        std::array<int, 6> order; for (int i = 0; i < 6; ++i) order[size_t(i)] = i; const auto far_ = [&](int i) { return std::remainder(float(i) - at, 6.0f); }; std::sort(order.begin(), order.end(), [&](int a, int b) { return std::abs(far_(a)) > std::abs(far_(b)); });
+        std::array<int, size_t(N)> order; for (int i = 0; i < N; ++i) order[size_t(i)] = i; const auto far_ = [&](int i) { return std::remainder(float(i) - at, Nf); }; std::sort(order.begin(), order.end(), [&](int a, int b) { return std::abs(far_(a)) > std::abs(far_(b)); });
         for (const int i : order)
         {
             const float d = far_(i), a = std::abs(d), near_ = std::max(0.0f, 1.0f - a), w = on_(W, a), h = on_(H, a), sl = 0.19f, x = 960 + (d < 0 ? -1.0f : 1.0f) * on_(X, a) - (w + h * sl) / 2, y = 500 - h / 2, seen = std::clamp((2.95f - a) / 0.35f, 0.0f, 1.0f); push(0, 0, seen * in(1 + int(a)), 0.9f + 0.1f * in(1 + int(a)), 960, 500);
@@ -319,8 +319,8 @@
             const auto lit = [&](float q) { return static_cast<unsigned char>(q + (255 - q) * near_); }; const bool shut = lockedAt(open, i); srpaint::window(i, x, y, w, h, sl, shut ? Color{70, 74, 92, 255} : Color{lit(120), lit(146), lit(180), 255}, mixed(t.v0, 0, 0.30f)); srpaint::shape({{x + e, y}, {x + w + e, y}, {x + w, y + h}, {x, y + h}}, kNone, near_ > 0.5f ? t.vl : mixed(t.v1, 84, 0.24f), 2 + 2.4f * near_);
             const float m = h * (0.46f - 0.06f * near_); track(i, x + w / 2 + e * 0.35f - m / 2 - (w * 0.5f - m * 0.62f) * near_, y + h - m * (0.92f + 0.10f * near_), m); if (shut) lock(x + w / 2 + e / 2 - 24, y + h / 2 - 34, 48); pop();
         }
-        sideArrows(823, 336); { const Slide s(0, 60, in(4)); srpaint::slat(690, 780, 510, 86, t.v0, t.v1, t.vl, 3, faded(t.gl, 0.8f)); push(0, 0, chosen(0.2)); fitted(961, 804, kTracks[on], 38, 470, kWhite, Slanted, 'c', true); fitted(960, 918, lockedAt(open, on) ? std::string(T("Ainda fechada: abre quando voc\u00EA avan\u00E7a nos campeonatos")) : std::string(T(about[on])), 21, 1300, kWhite, Plain, 'c', true); pop(); }
-        keysOf(); { const Slide s(0, 110, in(7)); fitted(1862, 1016, T("O tamanho da pista vem na pr\u00F3xima tela"), 16, 700, soft(), Plain, 'r', true); }
+        sideArrows(823, 336); { const Slide s(0, 60, in(4)); srpaint::slat(690, 780, 510, 86, t.v0, t.v1, t.vl, 3, faded(t.gl, 0.8f)); push(0, 0, chosen(0.2)); fitted(961, 804, kTracks[on], 38, 470, kWhite, Slanted, 'c', true); const bool far_ = on >= kFirstSpace && !lockedAt(open, on); if (far_) { std::string size = longSpace(on); size = size.substr(0, size.find(',')); fitted(960, 899, size, 26, 900, t.vl, Slanted, 'c', true); } fitted(960, far_ ? 944.0f : 918.0f, lockedAt(open, on) ? std::string(T("Ainda fechada: abre quando voc\u00EA avan\u00E7a nos campeonatos")) : std::string(on < kFirstSpace ? T(about[on]) : aboutSpace(on)), 21, 1300, kWhite, Plain, 'c', true); pop(); }
+        keysOf(); { const Slide s(0, 110, in(7)); fitted(1862, 1016, T(on >= kFirstSpace ? "O sentido da pista vem na pr\u00F3xima tela" : "O tamanho da pista vem na pr\u00F3xima tela"), 16, 700, soft(), Plain, 'r', true); }
     }
     void routesMenu(const Place &p)
     {
@@ -328,22 +328,22 @@
         const auto facts = split(p.facts); const int which = trackAt(p), len = p.length.empty() ? 0 : std::tolower(p.length[0]) == 'm' ? 1 : std::tolower(p.length[0]) == 'l' ? 2 : 0, row = p.way == "reverse", on = len + 3 * row; const std::string open = facts.size() > 2 ? facts[2] : std::string(); const Theme &t = kThBlue;
         backOf(kThBlue, 0.55f); srglobe::Look l; l.x = 1420; l.y = 500; l.r = 320; srglobe::want(l); srglobe::draw({}); bright(18, 43, edge(500) + 60, rightEdge(), 60, 1000, {150, 215, 255, 200});
         {
-            const float s = in(1); push(260 * (1 - s), 0, s); constexpr float x = 860, y = 170, w = 900, h = 560, sl = 0.19f, e = h * sl; srpaint::shape({{x + e - 6, y - 6}, {x + w + e + 6, y - 6}, {x + w + 6, y + h + 6}, {x - 6, y + h + 6}}, faded(t.gl, 0.7f), kNone, 0, 34); srpaint::window(which, x, y, w, h, sl, kPure, mixed(t.v0, 0, 0.30f)); srpaint::shape({{x + e, y}, {x + w + e, y}, {x + w, y + h}, {x, y + h}}, kNone, t.vl, 4); track(which, x + 60, y + h - 250, 230); fitted(x + 310, y + h - 124, kTracks[which], 46, 540, kWhite, Slanted, 'l', true); fitted(x + 296, y + h - 62, std::string(T(names_[len])) + (row ? std::string(", ") + T("ao contr\u00E1rio") : std::string()), 22, 540, t.vl, Plain, 'l', true);
+            const float s = in(1); push(260 * (1 - s), 0, s); constexpr float x = 860, y = 170, w = 900, h = 560, sl = 0.19f, e = h * sl; srpaint::shape({{x + e - 6, y - 6}, {x + w + e + 6, y - 6}, {x + w + 6, y + h + 6}, {x - 6, y + h + 6}}, faded(t.gl, 0.7f), kNone, 0, 34); srpaint::window(which, x, y, w, h, sl, kPure, mixed(t.v0, 0, 0.30f)); srpaint::shape({{x + e, y}, {x + w + e, y}, {x + w, y + h}, {x, y + h}}, kNone, t.vl, 4); track(which, x + 60, y + h - 250, 230); fitted(x + 310, y + h - 124, kTracks[which], 46, 540, kWhite, Slanted, 'l', true); fitted(x + 296, y + h - 62, which >= kFirstSpace ? std::string(routeOf(which, on)) : std::string(T(names_[len])) + (row ? std::string(", ") + T("ao contr\u00E1rio") : std::string()), 22, 540, t.vl, Plain, 'l', true);
             for (int k = 0; k < 6; ++k) { const float g = row ? float(5 - k) : float(k), a = 0.18f + 0.82f * std::max(0.0f, float(std::sin(now() * 5.0 - 0.8 * g))); chevron(1540 + 44.0f * float(k), y + 66, 17, faded(kPure, a), row != 0); } pop();
         }
-        srglobe::side(); named(T("TAMANHO DA PISTA"), T("E para que lado voc\u00EA corre"));
+        srglobe::side(); const bool single = which >= kFirstSpace; named(T(single ? "SENTIDO DA PISTA" : "TAMANHO DA PISTA"), T(single ? "Para que lado voc\u00EA corre" : "E para que lado voc\u00EA corre"));
         for (int r = 0; r < 2; ++r)
         {
             const float y0 = 228 + 330.0f * float(r); { const Slide s(-420, 0, in(1 + 2 * r)); text(X0 + 60, y0, r ? T("AO CONTR\u00C1RIO") : T("SENTIDO NORMAL"), 20, t.vl, Slanted, 'l', true); }
-            for (int k = 0; k < 3; ++k)
+            for (int k = 0; k < (single ? 1 : 3); ++k)
             {
-                constexpr float h = 220; const float y = y0 + 40, w = (edge(y + h) - X0 - 34 - 28) / 3, x = X0 + float(k) * (w + 14), e = h * 0.38f; const bool this1 = on == k + 3 * r, shut = lockedAt(open, k + 3 * r); const Slide s(-420, 0, in(1 + 2 * r + k)); plank(x, y, w, h, this1); const Color c = shut ? Color{130, 132, 150, 255} : this1 ? kPure : t.v1;
-                const float cx = x + w / 2 + e * 0.62f, cy = y + 82, R = 24.0f + 11.0f * float(k); srpaint::arc(cx, cy, R, 9, r ? -40.0f : 220.0f, r ? 230.0f : -50.0f, c); 
+                constexpr float h = 220; const float y = y0 + 40, w = (edge(y + h) - X0 - 34 - (single ? 0.0f : 28.0f)) / (single ? 1.0f : 3.0f), x = X0 + float(k) * (w + 14), e = h * 0.38f; const bool this1 = single ? row == r : on == k + 3 * r, shut = lockedAt(open, k + 3 * r); const Slide s(-420, 0, in(1 + 2 * r + k)); plank(x, y, w, h, this1); const Color c = shut ? Color{130, 132, 150, 255} : this1 ? kPure : t.v1;
+                const float cx = x + w / 2 + e * 0.62f, cy = y + 82, R = single ? 40.0f : 24.0f + 11.0f * float(k); srpaint::arc(cx, cy, R, 9, r ? -40.0f : 220.0f, r ? 230.0f : -50.0f, c); 
                 { const float g = (r ? 230.0f : -50.0f) * 0.0174533f; const float ax = cx + (R - 4.5f) * std::cos(g), ay = cy + (R - 4.5f) * std::sin(g), q = r ? -1.0f : 1.0f; shape({{ax - q * 14, ay - 13}, {ax + q * 11, ay + 1}, {ax - q * 9, ay + 17}}, c); }
-                fitted(x + w / 2 + (h - 170) * 0.38f - 6, y + 158, T(names_[k]), 23, w - 24, shut ? Color{150, 152, 170, 255} : kWhite, Plain, 'c'); if (shut) lock(x + w / 2 + 10, y + 186, 22);
+                fitted(x + w / 2 + (h - 170) * 0.38f - 6, y + 158, single ? routeOf(which, 3 * r) : T(names_[k]), 23, w - 24, shut ? Color{150, 152, 170, 255} : kWhite, Plain, 'c'); if (shut) lock(x + w / 2 + 10, y + 186, 22);
             }
         }
-        { const Slide low(0, 160, in(6)); const float x = card(898, 132, t.v1); push(30 * (1 - chosen(0.22)), 0, chosen(0.22)); srpaint::emblem(srpaint::Flags, x + 34, 962, 36); const bool shut = lockedAt(open, on); fitted(x + 96, 936, shut ? T("Ainda fechado") : T(about[len]), 20, 660, kWhite); fitted(x + 96, 978, shut ? T("Abre quando voc\u00EA avan\u00E7a nos campeonatos") : row ? T("Todos correm no sentido contr\u00E1rio.") : T("Todos correm no sentido normal da pista."), 16, 660, soft()); pop(); }
+        { const Slide low(0, 160, in(6)); const float x = card(898, 132, t.v1); push(30 * (1 - chosen(0.22)), 0, chosen(0.22)); srpaint::emblem(srpaint::Flags, x + 34, 962, 36); const bool shut = lockedAt(open, on); fitted(x + 96, 936, shut ? T("Ainda fechado") : single ? longSpace(which) : T(about[len]), 20, 660, kWhite); fitted(x + 96, 978, shut ? T("Abre quando voc\u00EA avan\u00E7a nos campeonatos") : row ? T("Todos correm no sentido contr\u00E1rio.") : T("Todos correm no sentido normal da pista."), 16, 660, soft()); pop(); }
         keysOf();
     }
     // The drivers in the order in which the game shows them.
@@ -408,10 +408,28 @@
     constexpr int kDegree = 1000;
     std::vector<Bit> bitsOf(std::string t)
     {
+        if (static const char *const from = std::getenv("SR_TESTTIP"); from) // tests: the lines of a file, one after the other
+        {
+            static const auto lines = [] { std::vector<std::string> o; if (FILE *f = std::fopen(from, "rb")) { char b[2048]; while (std::fgets(b, sizeof(b), f)) { std::string l = b; while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back(); for (size_t at; (at = l.find("\\n")) != std::string::npos;) l.replace(at, 2, "\n"); o.push_back(l); } std::fclose(f); } return o; }();
+            static double since0 = now(); if (!lines.empty()) t = lines[size_t((now() - since0) / 1.5) % lines.size()];
+        }
         for (size_t at; (at = t.find("DUALSHOCK")) != std::string::npos;) { const size_t a = t.rfind('(', at), b = t.find(')', at); if (a == std::string::npos || b == std::string::npos) break; size_t from = a > 0 && t[a - 1] == ' ' ? a - 1 : a; t.erase(from, b + 1 - from);
-            for (const char *n : {" no comando anal\u00F3gico", " sobre o comando anal\u00F3gico", " on the analog controller", " de la manette analogique", " sur la manette analogique", " van de analoge controller", " op de analoge controller", " des Analog Controllers", " des Analog Controller", " am Analog Controller", " auf dem Analog Controller", " del Controller Analogico", " sul Controller Analogico", " en el control anal\u00F3gico", " en la control anal\u00F3gico", " del control anal\u00F3gico"}) if (const size_t l = std::strlen(n); from >= l && t.compare(from - l, l, n) == 0) { t.erase(from - l, l); break; }
+            for (const char *n : {" no comando anal\u00F3gico", " sobre o comando anal\u00F3gico", " on the analog controller", " on the Analog Controller", " de la manette analogique", " sur la manette analogique", " van de analoge controller", " op de analoge controller", " des Analog Controllers", " des Analog Controller", " am Analog Controller", " auf dem Analog Controller", " del Controller Analogico", " sul Controller Analogico", " en el control anal\u00F3gico", " en la control anal\u00F3gico", " del control anal\u00F3gico", " de la Manette Analogique", " sur la Manette Analogique", " en el Mando Anal\u00F3gico", " en la Mando Anal\u00F3gico", " del Mando Anal\u00F3gico"}) if (const size_t l = std::strlen(n); from >= l && t.compare(from - l, l, n) == 0) { t.erase(from - l, l); break; }
         } // it is not the only one that works here
-        static const std::pair<const char *, int> all[] = {{"SR_LIFESUPPORT", srcfg::L1}, {"SR_ACCEL", srcfg::R2}, {"SR_BRAKE", srcfg::R1}, {"SR_STRAFE_LEFT", srcfg::Square}, {"SR_STRAFE_RIGHT", srcfg::Circle}, {"SR_HAND_BRAKE", srcfg::Triangle}, {"SR_BOOST", srcfg::L2}, {"SR_SPIN", srcfg::Cross}};
+        if (std::string(device()) == "teclado") // who plays on the keyboard has no sticks: their own keys
+        {
+            static const char *const lefts[] = {"o man\u00EDpulo anal\u00F3gico esquerdo", "the left analog stick", "le joystick analogique gauche", "de linker analoge joystick", "den linken Analog-Stick", "la levetta analogica sinistra", "el joystick anal\u00F3gico izquierdo"};
+            for (const char *n : lefts) if (const size_t at = t.find(n); at != std::string::npos) t.replace(at, std::strlen(n), "[(SR_LLEFT)] [(SR_LRIGHT)]");
+            static const std::pair<const char *, const char *> rights[] = {{"Mova o man\u00EDpulo anal\u00F3gico direito", "Aperte [(SR_RLEFT)] [(SR_RRIGHT)] para rolar para os lados, [(SR_RUP)] para dar uma cambalhota para a frente ou [(SR_RDOWN)] para dar uma cambalhota para tr\u00E1s."},
+                {"Move the right analog stick", "Press [(SR_RLEFT)] [(SR_RRIGHT)] to jump sideways, [(SR_RUP)] to do a forwards flip, or [(SR_RDOWN)] to do a backwards flip."},
+                {"D\u00E9placez le joystick analogique droit", "Appuie sur [(SR_RLEFT)] [(SR_RRIGHT)] pour sauter sur le c\u00F4t\u00E9, [(SR_RUP)] pour faire un salto avant ou [(SR_RDOWN)] pour faire un salto arri\u00E8re."},
+                {"Beweeg de rechter analoge joystick", "Druk op [(SR_RLEFT)] [(SR_RRIGHT)] om zijwaarts te rollen, [(SR_RUP)] voor een voorwaartse salto of [(SR_RDOWN)] voor een achterwaartse salto."},
+                {"Bewege den rechten Analog-Stick", "Dr\u00FCcke [(SR_RLEFT)] [(SR_RRIGHT)], um seitw\u00E4rts zu springen, [(SR_RUP)] f\u00FCr einen Vorw\u00E4rtssalto oder [(SR_RDOWN)] f\u00FCr einen R\u00FCckw\u00E4rtssalto."},
+                {"Spostare il diritto levetta analogica", "Premi [(SR_RLEFT)] [(SR_RRIGHT)] per saltare di lato, [(SR_RUP)] per una capriola in avanti o [(SR_RDOWN)] per una capriola all'indietro."},
+                {"Mover el joystick anal\u00F3gico derecha", "Pulsa [(SR_RLEFT)] [(SR_RRIGHT)] para saltar hacia los lados, [(SR_RUP)] para dar una voltereta hacia delante o [(SR_RDOWN)] para darla hacia atr\u00E1s."}};
+            for (const auto &[n, ours] : rights) if (const size_t at = t.find(n); at != std::string::npos) t.replace(at, std::min(t.find('\n', at), t.size()) - at, ours);
+        }
+        static const std::pair<const char *, int> all[] = {{"SR_LIFESUPPORT", srcfg::L1}, {"SR_ACCEL", srcfg::R2}, {"SR_BRAKE", srcfg::R1}, {"SR_STRAFE_LEFT", srcfg::Square}, {"SR_STRAFE_RIGHT", srcfg::Circle}, {"SR_HAND_BRAKE", srcfg::Triangle}, {"SR_BOOST", srcfg::L2}, {"SR_SPIN", srcfg::Cross}, {"SR_LLEFT", srcfg::LLeft}, {"SR_LRIGHT", srcfg::LRight}, {"SR_RLEFT", srcfg::RLeft}, {"SR_RRIGHT", srcfg::RRight}, {"SR_RUP", srcfg::RUp}, {"SR_RDOWN", srcfg::RDown}};
         std::vector<Bit> o; bool fresh = true, glued = false; std::string word; const auto done = [&] { if (!word.empty()) { Bit b; b.word = word; b.glued = glued; b.fresh = fresh; if (word.compare(0, 2, "R3") == 0 && (word.size() == 2 || !std::isalnum(static_cast<unsigned char>(word[2])))) { b.input = srcfg::R3; o.push_back(b); b = Bit(); b.word = word.substr(2); b.glued = true; } else if (word.compare(0, 6, "SELECT") == 0) { b.input = srcfg::Select; o.push_back(b); b = Bit(); b.word = word.substr(6); b.glued = true; } if (b.input >= 0 || !b.word.empty()) o.push_back(b); word.clear(); fresh = false; } };
         for (size_t i = 0; i < t.size(); ++i)
         {
@@ -505,7 +523,8 @@
     {
         auto f = split(p.facts, '|'); f.resize(10); const bool cup = p.window[0] == 'C', two = f[1] == "1"; const Theme &t = two ? kThGreen : cup ? kThRed : kThBlue; g_th = &t; const float l = leftEdge() - 4, r = rightEdge() + 4, top = topEdge() - 4, low = 1084 - topEdge();
         srpaint::ramp({l, top}, {r, top}, {r, 250}, {l, 250}, {5, 7, 18, 216}, {5, 7, 18, 0}); srpaint::ramp({l, 600}, {r, 600}, {r, low}, {l, low}, {5, 7, 18, 0}, {5, 7, 18, 244});
-        const int n = f[2].empty() ? 0 : std::clamp(int(f[2].back() - '1'), 0, 5); named(f[3].empty() ? std::string(kTracks[n]) : f[3], cup ? f[8] + (f[9].empty() ? "" : " \u00B7 " + F("Corrida {0}", f[9])) : modeName(f[0]), 1100);
+        const int n = f[2].empty() ? 0 : [&] { size_t k = f[2].size(); while (k > 0 && f[2][k - 1] >= '0' && f[2][k - 1] <= '9') --k; return std::clamp(std::atoi(f[2].c_str() + k) - 1, 0, srroom::kTrackKinds - 1); }(); if (n > kFirstSpace && std::atoi(f[5].c_str()) > 1) f[5] = "1"; /* the long ones in space: one lap */ std::string mirror; if (const size_t at = f[7].find(" ("); at != std::string::npos) { mirror = f[7].substr(at + 2); if (const size_t e = mirror.find(')'); e != std::string::npos) mirror.erase(e); f[7].erase(at); } /* the class says "4 (mirror)": too long for its box, so it stands up there */
+        named(f[3].empty() || n >= kFirstSpace ? std::string(kTracks[n]) : f[3], cup ? f[8] + (f[9].empty() ? "" : " \u00B7 " + F("Corrida {0}", f[9])) : modeName(f[0]) + (g_loadHow.empty() ? "" : " \u00B7 " + g_loadHow) + (mirror.empty() ? "" : " \u00B7 " + mirror), 1100);
         const bool ally = cup && !two, alone = f[0] == "TimeTrial"; const char *const what[] = {"Come\u00E7ar corrida", "Alian\u00E7as"}, *const why[] = {"Todos na largada", "Combine ajuda com outro piloto"}; const int on = std::clamp(p.item, 1, ally ? 2 : 1) - 1;
         for (int k = 0; k < (ally ? 2 : 1); ++k)
         {
@@ -584,7 +603,7 @@
         {
             const auto facts = split(g_skinPlace.facts); const bool goes = g_skin == KSure; g_loadCup = goes && facts.size() > 1 && facts[1] == "Championship"; g_loadTrack = goes && facts.size() > 1 && facts[1] != "Championship" ? trackAt(p) : -1; g_loadCar = goes ? castOf()[size_t(castAt(g_takes[0].empty() ? p.driver : g_takes[0]))] : g_learning ? 0 : -1; g_loadNew = g_loadPlain = false;
             if (g_loadCar < 0) { foresee(); g_loadCar = g_nextCar; g_loadNew = g_nextNew; g_nextCar = -1; const uint32_t c_ = standsIn(g_loadCar, g_loadNew); g_loadPlain = c_ && !srgarage::there(44, g_loadCar, c_); if (g_loadPlain) g_loadNew = false; std::fprintf(stderr, "[menu] loading shows %d%s%s\n", g_loadCar, g_loadNew ? ", new" : "", g_loadPlain ? ", its picture" : ""); } // not ready: its picture, which always is
-            const char c = p.length.empty() ? 's' : char(std::tolower(p.length[0])); g_loadHow = std::string(T(c == 'm' ? "M\u00E9dio" : c == 'l' ? "Longo" : "Curto")) + (p.way == "reverse" ? std::string(", ") + T("ao contr\u00E1rio") : std::string());
+            const char c = p.length.empty() ? 's' : char(std::tolower(p.length[0])); g_loadHow = trackAt(p) >= kFirstSpace ? std::string(routeOf(trackAt(p), p.way == "reverse" ? 3 : 0)) : std::string(T(c == 'm' ? "M\u00E9dio" : c == 'l' ? "Longo" : "Curto")) + (p.way == "reverse" ? std::string(", ") + T("ao contr\u00E1rio") : std::string());
         }
         if (tips && !g_tipped) g_selAt = now(); g_tipped = tips;
         const bool other = s != g_skin || (s != KNone && (p.window != g_skinPlace.window) && s != KTitle && s != KLoad);

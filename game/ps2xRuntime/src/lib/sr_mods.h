@@ -10,11 +10,18 @@ namespace srmods
     struct Tail
     {
         uint64_t from = 0u, size = 0u;  // the original is used below "from"; "size" is the new size of the file
-        std::vector<uint8_t> bytes;
+        uint64_t mid = 0u;              // so many bytes from "from" on are the great files of the tracks in space: they stay on the disk until they are asked for
+        std::vector<uint8_t> bytes;     // what comes after those
     };
+    void tail(const Tail &t, uint64_t at, void *out, size_t bytes); // what lies at that place, which is never below "from"
     const Tail *tailFor(const std::string &part); // name given by srdisc; null: the file is as it was
     // Reads by place on the disc: true when that place belongs to the changed package. The game finds the
     // package through its own table, DISK.MAP, which is corrected too; the sectors after it are free.
+    // The game is told that the changed package lies far behind everything else on the disc, where it has all the room it needs: next to its old
+    // place only 400 MB were free, less than the great tracks take.
+    constexpr uint32_t kFar = 4194304u; // its first sector there
+    bool atFar(uint32_t sector);        // does this sector belong to it?
+    uint64_t placeOf(uint32_t sector);  // the place that read() and seen() know it by
     uint64_t packageStart(); // where DATA/PS2.ZIP begins on the disc, 0 when there is none
     // Which track the game has loaded last (1 Thunderhead, 2 Onuris, 3 Fuji, 4 Aurora, 5 Grand Prix, 6 Skorost; 0 none yet), told by what it reads.
     void seen(uint64_t discOffset, size_t bytes);

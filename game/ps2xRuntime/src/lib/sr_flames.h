@@ -11,7 +11,7 @@ namespace srflames
     bool wheels(uint8_t *rdram, uint32_t it);
     // Puts the fires of the next picture in; true when there is one. drawn: whether pictures get them at all.
     bool fill(ParallelGS::WeatherData &data, const uint32_t *cars);
-    void inside(uint8_t *rdram, const float (&eye)[3], bool one); // hides the car that the camera is in
+    void inside(uint8_t *rdram, const float (&eyes)[2][3], const float (&dirs)[2][3], uint32_t count); // hides the car that a camera is in
     bool ours(); // whether fire and explosions are drawn by this and not by the game
     void drawn(bool yes);
     bool place(uint32_t car, float (&out)[3]); // where the next picture shows the middle of a car

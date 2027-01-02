@@ -24,6 +24,8 @@ namespace srcfg
         uint32_t detail = 100;             // clear paint and shade under the cars (50), and what the track has as well (100); 0: as the game draws it
         uint32_t rift = 100;               // the fourth boost in a row: 100 the car goes through the barrier, less: softer, 0: as the game draws it
         uint32_t impact = 100;             // sparks, chips, light and the shake of a blow: 100 all, less: fewer of them and no shake, 0: as the game draws it
+        std::string spaceAir = "proprio";     // the weather of the Grand Prix Space: auto, limpo, poeira, solar, proprio
+        bool starDust = true, sunFlash = true, dustCloud = false; // out there: dust that glints, the bright breath of a storm, a cloud that hides the way
         std::string rain = "auto";         // the weather of the races: auto (it comes and goes), sempre, nunca
         bool modern = true;                // the redrawn menus and panel; false: the game's own (read once, when it starts)
         std::string icons = "auto";        // pictures of the buttons: auto (what is being used), playstation, xbox, teclado, original

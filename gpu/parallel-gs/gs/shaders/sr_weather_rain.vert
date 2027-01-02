@@ -22,7 +22,146 @@ void main()
 	vInk = vec4(1.0, 0.0, 0.0, 0.0);
 	float ember = 0.0; // a spark or a chip: neither water nor snow
 	float snow = track.y, flake = 0.0, rush = smoothstep(12.0, 85.0, length(v.speed.xyz)); // standing it comes down softly, at speed the camera flies into it
-	if (part.seed < 100u)
+	bool airs = space.x > 0.5 && part.seed < 100u, dart = false;
+	if (airs)
+	{
+		// Out there no water falls. What hangs in the air is of the place: dust of stars that glints, crystals of ice in the storm, embers, stones and light on their way into the hole.
+		int place = int(space.x + 0.5);
+		vec3 k = rand3(uvec3(gl_InstanceIndex, part.seed, 81u)), k2 = rand3(uvec3(gl_InstanceIndex, part.seed, 82u));
+		float hurry = smoothstep(20.0, 95.0, length(v.speed.xyz)), all = space.y + space.z * 0.45 + space.w * (0.16 + 0.50 * hurry), pick = k.x * max(all, 1e-3), t = more.x;
+		bool own = pick < space.y, storm = !own && pick < space.y + space.z * 0.45;
+		dart = !own && !storm && pick >= space.y + space.z * 0.45 + space.w * 0.16;
+		vec3 way = vec3(0.0), sway = vec3(0.0);
+		shutter *= 0.5;
+		if (storm)
+		{
+			// The storm of the sun: threads of light that its wind drives past.
+			way = -sun.xyz * mix(46.0, 95.0, k.y);
+			thick = mix(0.0012, 0.0030, k.z * k.z);
+			shutter *= 1.6;
+			pour = 0.55 * smoothstep(0.35, 0.75, 0.5 + 0.5 * sin(t * mix(0.6, 1.7, k2.x) + k2.y * 6.28));
+			if (place == 3) vInk = vec4(0.0, 0.8, 0.0, 0.0), ember = 1.0;
+		}
+		else if (dart)
+		{
+			// The faster one drives, the more of it comes at the eye, drawn out into long threads of light that fly by at the sides, as near the speed of light: dust of stars,
+			// needles of ice, sparks and ash, sand. Each place has its own.
+			way = vec3(wind.x, 0.0, wind.z) * 0.5;
+			thick = mix(0.0011, 0.0036, k.z * k.z);
+			shutter = wind.w * mix(0.8, 3.8, hurry * hurry) * mix(0.55, 1.25, k2.z);
+			pour = mix(0.35, 1.20, k2.x * k2.x);
+			if (place == 2) flake = 1.0, shutter *= mix(0.8, 0.22, space.y), thick *= 1.25; // on the planet of ice it is snow that flies by, not threads of water
+			if (place == 3 ? k.y < 0.66 : place == 4 && k.y < 0.22) vInk = vec4(0.0, 0.9, 0.0, 0.0), ember = 1.0;
+			else if (place == 1 && k.y < 0.35) vInk = vec4(0.0, 0.0, 0.9, 0.0); // sand
+		}
+		else if (!own)
+		{
+			// Dust of stars: very little of it, it hangs there and glints as it turns.
+			way = vec3(wind.x, 0.0, wind.z) * 0.35;
+			sway = vec3(sin(t * 0.31 + k.y * 6.28), sin(t * 0.23 + k.z * 6.28), cos(t * 0.27 + k2.x * 6.28)) * 0.8;
+			flake = 1.0;
+			thick = mix(0.0022, 0.0060, k.z * k.z * k.z);
+			float glint = 0.5 + 0.5 * sin(t * mix(1.2, 4.2, k2.y) + k2.z * 6.28);
+			pour = 0.28 + 0.85 * glint * glint * glint * glint;
+		}
+		else if (place == 2)
+		{
+			// The storm of ice: fine crystals low over the land, all the wind's way, in veils.
+			float gale = mix(15.0, 27.0, k.y);
+			vec2 to = normalize(wind.xz + vec2(1e-3, 0.0));
+			way = vec3(to.x * gale, -1.1 - 1.4 * k.z, to.y * gale);
+			sway = vec3(0.0, 0.5 * sin(t * 1.7 + k2.x * 6.28), 0.0);
+			flake = 1.0;
+			thick = mix(0.0030, 0.0092, k2.y * k2.y * k2.y);
+			shutter *= 0.15; // grains and not lines
+			float glint = 0.5 + 0.5 * sin(t * mix(5.0, 13.0, k2.z) + k.x * 40.0);
+			pour = 0.70 + 0.75 * glint * glint * glint;
+			if (k2.x < 0.52)
+			{
+				// Ice that the gale tears off the land, flat over the ground and never down in lines as rain falls: splinters that tumble and flash, and powder between them.
+				bool grain = k2.x < 0.20;
+				float swirl = t * mix(1.3, 3.1, k2.z) + k.z * 6.28;
+				way = vec3(to.x * gale * (grain ? 0.92 : 1.22), grain ? -mix(2.0, 5.5, k.z) : -mix(0.2, 1.8, k.z), to.y * gale * (grain ? 0.92 : 1.22));
+				sway = vec3(0.7 * sin(swirl), 0.55 * sin(swirl * 1.37 + 1.0), 0.7 * cos(swirl)) * (grain ? 0.35 : 1.0);
+				flake = 1.0;
+				thick = grain ? mix(0.0060, 0.0150, k2.y * k2.y) : mix(0.0034, 0.0088, k2.y * k2.y);
+				shutter = wind.w * (grain ? 0.10 : 0.14);
+				pour = grain ? 0.80 + 0.95 * glint * glint : 0.85;
+			}
+		}
+		else if (place == 3)
+		{
+			// The storm of fire: embers that the heat lifts and the gale drives along the ground, some of them long sparks, and flakes of ash between them.
+			vec2 gale = normalize(wind.xz + vec2(1e-3, 0.0)) * mix(6.0, 27.0, k.y * k.y);
+			way = vec3(gale.x, mix(0.9, 5.6, k.z), gale.y);
+			sway = vec3(sin(t * mix(0.9, 2.1, k.z) + k2.x * 6.28), 0.3 * sin(t * 2.3 + k2.y * 6.28), cos(t * mix(0.8, 1.9, k2.z) + k.y * 6.28)) * 0.75;
+			if (k2.x < 0.68)
+			{
+				vInk = vec4(0.0, 1.0, 0.0, 0.0), ember = 1.0;
+				thick = mix(0.0024, 0.0078, k2.y * k2.y * k2.y);
+				shutter *= 0.8;
+				pour = 0.45 + 0.75 * (0.5 + 0.5 * sin(t * mix(4.0, 11.0, k2.y) + k.z * 40.0));
+				if (k2.x < 0.17)
+				{
+					// Fire that rains: drops of glowing stone out of the burning clouds, each with its thread.
+					way = vec3(gale.x * 0.55, -mix(13.0, 24.0, k.z), gale.y * 0.55);
+					sway = vec3(0.0);
+					thick = mix(0.0034, 0.0098, k2.y * k2.y);
+					shutter = wind.w * 0.85;
+					pour = 1.15;
+				}
+			}
+			else
+				flake = 1.0, vInk = vec4(0.0, 0.0, 0.0, 0.9), thick = mix(0.0030, 0.0085, k.z * k.z), pour = 0.8;
+		}
+		else if (place == 4)
+		{
+			if (k2.y < 0.66)
+			{
+				// The storm of open space: light itself drawn out into threads, past the car on all sides, as if it went as fast as light. No drop of anything.
+				float quick = length(v.speed.xyz); vec3 ahead = quick > 3.0 ? v.speed.xyz / quick : v.dir.xyz;
+				way = -ahead * mix(55.0, 190.0, k.y * k.y);
+				thick = mix(0.0009, 0.0031, k.z * k.z * k.z);
+				shutter = wind.w * mix(1.5, 4.4, hurry) * mix(0.55, 1.30, k2.z);
+				pour = mix(0.30, 1.25, k2.x * k2.x);
+				dart = true;
+				if (k.y > 0.72) vInk = vec4(0.0, 0.8, 0.0, 0.0), ember = 1.0;
+			}
+			else
+			{
+			// Everything goes to the hole, faster the nearer it is.
+			vec3 to = vec3(4085.43, -150.0, 1858.73) - v.position.xyz;
+			float far = length(to);
+			way = to / far * mix(22.0, 60.0, k.y) * mix(1.7, 0.7, smoothstep(700.0, 5000.0, far));
+			thick = mix(0.0016, 0.0046, k.z * k.z);
+			shutter *= 1.1;
+			pour = 0.75;
+			if (k2.x < 0.30) vInk = vec4(0.0, 0.75, 0.0, 0.0), ember = 1.0;
+			}
+		}
+		else
+		{
+			// The storm of sand: the gale drives it flat between the stones, in gusts: fine grains, thick ones, and grit that tumbles with them.
+			float gale = mix(19.0, 36.0, k.y), gust = 0.62 + 0.38 * sin(t * 0.9 + 2.0 * sin(t * 0.37)), swirl = t * mix(1.6, 4.0, k2.z) + k.z * 6.28;
+			vec2 to = normalize(wind.xz + vec2(1e-3, 0.0));
+			way = vec3(to.x * gale, mix(-1.6, 1.1, k.z), to.y * gale);
+			sway = vec3(0.8 * sin(swirl), 0.7 * sin(swirl * 1.31 + 1.0), 0.8 * cos(swirl));
+			flake = 1.0;
+			bool grit = k2.x < 0.16;
+			vInk = grit ? vec4(0.0, 0.0, 0.25, 0.80) : k2.x < 0.40 ? vec4(0.0, 0.0, 0.95, 0.0) : vec4(1.0, 0.0, 0.0, 0.0);
+			thick = grit ? mix(0.0050, 0.0140, k2.y * k2.y) : mix(0.0042, 0.0125, k2.y * k2.y);
+			shutter = wind.w * (grit ? 0.16 : 0.42);
+			pour = (grit ? 1.15 : 1.60) * gust;
+		}
+		fall = way;
+		vec3 centre = v.position.xyz + v.dir.xyz * part.box * 0.32;
+		rel = mod(h * part.box + way * t + sway - centre, part.box) - 0.5 * part.box;
+		head = centre + rel;
+		pour *= mix(0.45, 1.35, smoothstep(0.25, 0.75, noise2((head.xz - way.xz * t) * 0.045, 303u)));
+		if (part.box < 40.0)
+			around_cars(head, fall, 0.8, h.y);
+	}
+	else if (part.seed < 100u)
 	{
 		// Every drop has its own size: the large ones fall faster and lean less. The wind takes them all along, with its gusts.
 		vec3 k0 = rand3(uvec3(gl_InstanceIndex, part.seed, 80u));
@@ -259,10 +398,11 @@ void main()
 	if (part.seed < 100u)
 	{
 		// Every drop asks for itself: none falls in a closed place, and from inside one the rain is still seen beyond its mouth.
-		if (dot(head - v.position.xyz, v.dir.xyz) <= 0.0 || sheltered(head))
+		bool deep = airs && space.x > 2.5 && space.x < 3.5; // the embers of the temple are thickest down in its tunnels
+		if (dot(head - v.position.xyz, v.dir.xyz) <= 0.0 || (!deep && sheltered(head)))
 			return;
-		pour *= 1.0 - v.speed.w * smoothstep(34.0, 14.0, distance(head, v.position.xyz)); // in a closed place, also where its ceiling was never seen
-		pour *= flake > 0.5 ? 1.25 : mix(1.7, 1.0, smoothstep(4.0, 25.0, length(v.speed.xyz))); // while everybody waits for the start the drops are short, and would hardly be seen
+		if (!deep) pour *= 1.0 - v.speed.w * smoothstep(34.0, 14.0, distance(head, v.position.xyz)); // in a closed place, also where its ceiling was never seen
+		pour *= airs ? 1.0 : flake > 0.5 ? 1.25 : mix(1.7, 1.0, smoothstep(4.0, 25.0, length(v.speed.xyz))); // while everybody waits for the start the drops are short, and would hardly be seen
 	}
 	float dots = (v.port.w - v.port.y) * size.y / (v.frustum.z - v.frustum.w); // of the working picture for a metre at distance 1
 	if (puff > 0.0)
@@ -276,12 +416,12 @@ void main()
 		vStrong = part.strong * pour * smoothstep(1.2, 4.0, a.z);
 		return;
 	}
-	bool drop = part.seed < 100u && flake < 0.5;
+	bool drop = part.seed < 100u && flake < 0.5 && !airs;
 	vec3 way = (fall - v.speed.xyz * (drop ? rides[part.view_index].w : 1.0)) * shutter;
 	float len = length(way);
 	if (drop && len < 0.42)
 		way *= 0.42 / max(len, 1e-3), len = 0.42;
-	way *= min(1.0, (ember > 0.5 ? mix(0.10, 0.75, 1.0 - vInk.w) : flake > 0.5 ? mix(0.5, part.seed < 100u ? 1.3 : 0.42, rush) : 2.2) / max(len, 1e-3));
+	way *= min(1.0, (dart ? (space.x > 3.5 ? 9.0 + 9.0 * space.y : 9.0) : ember > 0.5 ? mix(0.10, 0.75, 1.0 - vInk.w) : flake > 0.5 ? mix(0.5, part.seed < 100u ? 1.3 : 0.42, rush) : 2.2) / max(len, 1e-3));
 	vec3 tail = head - way;
 	float near_a = dot(head - v.position.xyz, v.dir.xyz), near_b = dot(tail - v.position.xyz, v.dir.xyz);
 	if (max(near_a, near_b) < 0.7)
@@ -300,6 +440,12 @@ void main()
 	if (flake > 0.5)
 		real = min(real, size.y * (part.seed < 100u ? 0.0036 : 0.0022)); // close to the eye it is out of focus, never a ball
 	float half_width = max(real, flake > 0.5 ? 0.80 : 0.62);
+	if (dart)
+	{
+		vec2 from = (a.xy - 0.5 * (v.port.xy + v.port.zw)) / (v.port.zw - v.port.xy) + vec2(0.0, 0.08);
+		pour *= mix(0.06, 1.0, smoothstep(0.12, 0.52, length(from * vec2(1.0, 0.85)))); // the way ahead stays clear
+		real = min(real, size.y * 0.0017); half_width = max(real, 0.60);
+	}
 	if (drop)
 	{
 		// Water takes the light of what is behind it, and little of it when it goes by fast; the way ahead stays clear.

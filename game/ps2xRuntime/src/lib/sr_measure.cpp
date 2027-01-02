@@ -1,4 +1,5 @@
 #include "sr_measure.h"
+#include "sr_load.h"
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -118,14 +119,14 @@ namespace
     }
 
     // How long one thread takes for a piece of work like the game's: small sums, jumps that depend on them, memory here and there.
-    double processor()
+    double processor(int rounds = 6)
     {
         std::vector<uint32_t> memory(1u << 20);
         for (uint32_t i = 0; i < memory.size(); ++i)
             memory[i] = i * 2654435761u;
         double best = 1e9;
         volatile uint32_t keep = 0;
-        for (int round = 0; round < 6; ++round)
+        for (int round = 0; round < rounds; ++round)
         {
             const auto t0 = Clock::now();
             uint32_t a = 1u + static_cast<uint32_t>(round), sum = 0u;
@@ -141,6 +142,32 @@ namespace
             best = std::min(best, since(t0));
         }
         return best * 1000.0;
+    }
+
+    // How many times the work of one thread all of them together do, at most eight: the race needs the game, the drawing, the sound and the card's driver at once.
+    double together()
+    {
+        DWORD_PTR mine = 0, all = 0;
+        int threads = static_cast<int>(std::thread::hardware_concurrency());
+        if (GetProcessAffinityMask(GetCurrentProcess(), &mine, &all)) { threads = 0; for (; mine; mine &= mine - 1) ++threads; }
+        const auto work = [](double seconds) { // blocks of small sums that keep the whole core busy
+            std::vector<uint32_t> memory(1u << 15);
+            for (uint32_t i = 0; i < memory.size(); ++i) memory[i] = i * 2654435761u;
+            uint32_t a = 1u, sum = 0u; double done = 0.0; volatile uint32_t keep = 0;
+            for (const auto t0 = Clock::now(); since(t0) < seconds; done += 1.0)
+                for (uint32_t i = 0; i < 20000u; ++i) { a = a * 1664525u + 1013904223u; const uint32_t v = memory[a >> 17]; if (v & 64u) sum += v ^ a; else sum = (sum << 3) + v; memory[(a >> 9) & 0x7FFFu] = sum; }
+            keep = sum;
+            return done / seconds; };
+        double one = 0.0;
+        for (int i = 0; i < 3; ++i) one = std::max(one, work(0.06));
+        const int n = std::clamp(threads, 1, 8);
+        std::vector<double> each(static_cast<size_t>(n));
+        std::vector<std::thread> crew;
+        for (double &d : each) crew.emplace_back([&d, &work] { d = work(0.3); });
+        double sum = 0.0;
+        for (std::thread &t : crew) t.join();
+        for (const double d : each) sum += d;
+        return sum / std::max(1.0, one);
     }
 
     std::string name()
@@ -171,8 +198,14 @@ namespace srmeasure
         std::FILE *file = _wfopen((home / L"cache" / L"analise.txt").c_str(), L"wb");
         if (!file)
             return 3;
+        // First of all: is anything else at work? Then what follows would say less than this computer can do.
+        srload::Numbers others = srload::now();
+        for (int i = 0; i < 26 && others.processor < 0.0f; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(100)); others = srload::now(); }
+        srload::stop();
+        std::fprintf(file, "ocupado=%.0f\nplacaocupada=%.0f\n", std::max(0.0f, others.processor), std::max(0.0f, others.card));
         SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
         std::fprintf(file, "processador=%s\nnucleos=%u\ncpu=%.2f\n", name().c_str(), std::thread::hardware_concurrency(), processor());
+        std::fprintf(file, "juntos=%.2f\n", together());
         MEMORYSTATUSEX memory = {sizeof(memory)};
         GlobalMemoryStatusEx(&memory);
         std::fprintf(file, "memoria=%llu\nlivre=%llu\n", static_cast<unsigned long long>(memory.ullTotalPhys >> 20), static_cast<unsigned long long>(memory.ullAvailPhys >> 20));
@@ -208,6 +241,7 @@ namespace srmeasure
             return 4;
         }
         std::fprintf(file, "placa=%s\n", g_card.c_str());
+        unsigned long long video = 0;
         if (const HMODULE dxgi = LoadLibraryW(L"dxgi.dll"))
             if (const auto create = reinterpret_cast<HRESULT(WINAPI *)(REFIID, void **)>(GetProcAddress(dxgi, "CreateDXGIFactory1")))
             {
@@ -224,7 +258,8 @@ namespace srmeasure
                         adapter->Release();
                         if (g_card.rfind(named, 0) == 0 || std::string(named).rfind(g_card, 0) == 0)
                         {
-                            std::fprintf(file, "video=%llu\n", static_cast<unsigned long long>(d.DedicatedVideoMemory >> 20));
+                            video = static_cast<unsigned long long>(d.DedicatedVideoMemory >> 20);
+                            std::fprintf(file, "video=%llu\n", video);
                             break;
                         }
                     }
@@ -266,6 +301,15 @@ namespace srmeasure
             }
         for (int k = 0; k < 4; ++k)
             std::fprintf(file, "quadro%u=%.2f\n", 8u >> k, best[k]);
+        std::fflush(file);
+        if (video >= 5500ull && best[0] < 14.0) // only a card that could ever use it
+        {
+            double most = 1e9;
+            configure(16u, 1u, 1u);
+            draw(0.15);
+            for (int look = 0; look < 4; ++look) most = std::min(most, draw(0.12));
+            std::fprintf(file, "quadro16=%.2f\n", most);
+        }
         std::fprintf(file, "pronto=1\n");
         std::fclose(file);
         return 0;

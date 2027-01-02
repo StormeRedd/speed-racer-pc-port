@@ -43,7 +43,7 @@ namespace Largada
             new PadButton("Left", "Menu: esquerda · Virar", "Left", "DPadLeft", false),
             new PadButton("Right", "Menu: direita · Virar", "Right", "DPadRight", false),
             new PadButton("Start", "Pausar", "Return", "Start", false),
-            new PadButton("L3", "", "Z", "LeftStick", false),
+            new PadButton("L3", "Olhar para trás", "Z", "LeftStick", false),
             new PadButton("LUp", "", "", "-LeftY", true),
             new PadButton("LDown", "", "", "+LeftY", true)
         };

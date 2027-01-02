@@ -16,6 +16,7 @@ namespace srgpu
     bool start();
     void stop();
     bool on();
+    void notes(const char *path); // tests: what was drawn in the last pictures
     void gif(const uint8_t *data, uint32_t bytes);
     void reg(uint32_t address, uint64_t value);
     void vsync(const uint64_t privileged[15], uint32_t field); // PMODE to BGCOLOR

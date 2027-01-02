@@ -68,6 +68,7 @@ namespace Largada
             Get<Grid>("Bar").MouseLeftButtonDown += delegate { Window.DragMove(); };
             Get<Button>("Min").Click += delegate { Window.WindowState = WindowState.Minimized; };
             Get<Button>("Quit").Click += delegate { Window.Close(); };
+            Get<Button>("Community").Click += delegate { OpenPage("https://discord.gg/kWzFeQhVzG"); };
             Get<Button>("PickIso").Click += delegate { Browse(L.T("Escolha a ISO do jogo"), L.T("Imagem de disco") + " (*.iso)|*.iso", SetIso); };
             Get<Button>("Save").Click += delegate { SaveAll(true); };
             Get<Button>("Play").Click += delegate { Play(); };
@@ -304,7 +305,8 @@ namespace Largada
                     new[] { "Tela", "@tela", "Quadros", "Formato", "VSync", "Monitor" },
                     new[] { "Qualidade da imagem", "@pronta", "Amostras", "Serrilhado", "Detalhes", "Realce", "Visual" },
                     new[] { "Efeitos", "Luzes", "Reflexo", "Velocidade", "Barreira", "Batidas" },
-                    new[] { "Clima", "Chuva", "Lente" } };
+                    new[] { "Clima", "Chuva", "Lente" },
+                    new[] { "Pistas do espaço", "Espaco", "Poeira", "Clarao", "NuvemPoeira" } };
                 case "Sound": return new[] {
                     new[] { "Jogo", "Volume", "SomMusica", "SomJogo" },
                     new[] { "Clima", "SomChuva", "SomNeve" } };
@@ -680,6 +682,12 @@ namespace Largada
                 if (d.ShowDialog() == System.Windows.Forms.DialogResult.OK) ImportPack(d.SelectedPath);
         }
 
+        void OpenPage(string address) // in the person's own browser, or in the program that Windows has for it
+        {
+            try { Process.Start(new ProcessStartInfo(address) { UseShellExecute = true }); }
+            catch (System.ComponentModel.Win32Exception) { Say("Footer", L.F("Não consegui abrir o navegador. O convite é {0}", address), Bad); }
+        }
+
         void OpenFolder(string dir)
         {
             try { Directory.CreateDirectory(dir); Process.Start("explorer.exe", "\"" + dir + "\""); }
@@ -967,7 +975,7 @@ namespace Largada
             if (Ready)
             {
                 var game = new Ini(pc.Config);
-                foreach (Setting s in settings) s.Loaded = s.Value = s.Read(game);
+                foreach (Setting s in settings) s.Loaded = s.Value = s.Read(game); firstSamples = game.Get("Video", "Comeco");
                 profile.Load(pc.Config);
                 padDirty = false;
             }

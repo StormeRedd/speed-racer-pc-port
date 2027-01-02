@@ -49,7 +49,7 @@ namespace
         d.seed = g.roll(0.0f, 1.0f); const float size = g.roll(0.0f, 1.0f), more = 0.85f + 0.15f * std::min(a.amount, 1.6f);
         if (a.snow > 0.5f)
         {
-            d.kind = Flake; d.r = (0.012f + 0.025f * size * size) * more; d.life = g.roll(2.2f, 4.6f) * (0.8f + 12.0f * d.r) * (a.storm ? 1.3f : 1.0f);
+            d.kind = Flake; d.r = (0.008f + 0.017f * size * size) * more; d.life = g.roll(2.2f, 4.6f) * (0.8f + 12.0f * d.r) * (a.storm ? 1.3f : 1.0f);
             g.drops.push_back(d); return;
         }
         d.r = (small || size < 0.52f ? g.roll(0.0026f, 0.0060f) : size < 0.88f ? g.roll(0.0070f, 0.0130f) : g.roll(0.0140f, 0.0225f)) * more;

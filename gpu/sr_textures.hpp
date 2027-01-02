@@ -53,6 +53,8 @@ public:
     // The cars reflect the scenery of the frame before. 0: the game's own still picture.
     void setReflect(uint32_t percent) { m_reflect = m_plain ? 0u : percent; ++m_generation; }
     void reflect(Vulkan::CommandBuffer &cmd, const Vulkan::Image &screen); // screen: ready to be sampled
+    // Pictures that move (the crowd of the tracks in space): "name.dds", then "name~1.dds" and so on. One picture of the card stays in use and gets the next one written over it.
+    void live(Vulkan::CommandBuffer &cmd);
     void keepWithin(uint64_t used, uint64_t room);                              // of the card's memory, all of the game; drawing thread, now and then
     void frame();                                                               // drawing thread, once per picture
     void upload(const ParallelGS::CopyDescriptor &copy) override;
@@ -61,10 +63,12 @@ public:
     int paint(const ParallelGS::TextureDescriptor &desc) override;
     Vulkan::ImageHandle find(const ParallelGS::TextureDescriptor &desc) override;
     uint32_t generation() const override { return m_generation; }
+    Vulkan::ImageHandle shadow(int place) override; // sombra1.dds to sombra4.dds
     struct Stats { uint32_t files, looked, matched, loaded, dumped, unknown, hashed, repeated; uint64_t memory, nanos, inUpload, inPalette, inHash, bytes; uint32_t uploads, palettes, same, wrong; } stats = {};
 
 private:
     enum class State { Known, Asked, Loaded, Failed };
+    struct Living;
     struct Entry
     {
         std::wstring path;
@@ -78,8 +82,12 @@ private:
         double missed = 0.0;            // when it was first needed and not there yet
         std::vector<uint8_t> source;    // a painted car: its dots, instead of a file
         uint32_t side = 0;
+        Living *living = nullptr; // it moves
         bool dead = false;              // another one took its place while it was on its way
     };
+    struct Living { std::deque<Entry> more; Vulkan::ImageHandle image; int at = -1; uint64_t used = 0, memory = 0; };
+    std::unordered_map<SrTextureName, Living, SrTextureNameHash> m_living;
+    Entry m_shadows[5];
     struct Palette { uint16_t entry[512]; uint32_t base; };
     // What was found for a piece of video memory, good until the game writes there again.
     struct Memo { uint64_t key = ~0ull, stamp = 0, texture = 0; };

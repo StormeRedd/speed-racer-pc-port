@@ -6,6 +6,7 @@ struct Texture;
 namespace srview
 {
     uint32_t samples();                                                   // the fineness to begin with: the chosen one, or what the automatic mode kept the last time
+    uint32_t lighter(); // 0: everything as far as it can be seen; 1, 2: what is far away in simpler shapes, for a computer whose processor cannot keep the rate (only with the automatic fineness)
     uint32_t details();                                                   // 100, or less when the automatic mode had to take some away
     void start();                                                         // the window exists
     void settings();                                                      // called every picture: applies what the player changed

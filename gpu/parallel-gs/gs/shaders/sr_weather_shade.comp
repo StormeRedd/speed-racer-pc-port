@@ -10,6 +10,9 @@ layout(set = 0, binding = 6, r32ui) uniform coherent uimage2D uRoof;
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 2) uniform sampler2D uScene;
 layout(set = 0, binding = 3) uniform sampler2D uDepth;
+#ifdef SPACE
+layout(set = 0, binding = 8) uniform sampler2D uShadow; // what the sun meets first, seen from there
+#endif
 layout(set = 0, binding = 4, rgba16f) writeonly uniform image2D uLight; // added light, how much stays
 layout(set = 0, binding = 5, rgba8) writeonly uniform image2D uGrey;
 layout(set = 0, binding = 7, std430) writeonly buffer Heard { float over; } heard; // how covered the player is, for the sound
@@ -205,13 +208,6 @@ vec3 night_sky(vec3 dir, int octaves)
 	}
 	return c;
 }
-vec3 real_sky(vec3 dir, int octaves)
-{
-	if (night.w <= 0.0) return blue_sky(dir, octaves);
-	if (night.w >= 1.0) return night_sky(dir, octaves);
-	return mix(blue_sky(dir, octaves), night_sky(dir, octaves), night.w);
-}
-// A car that blows up: a flash, a ball of fire that rolls over itself and cools, the dark smoke that it turns into, embers, and its light on everything.
 float noise3(vec3 p, int seed)
 {
 	ivec3 i = ivec3(floor(p));
@@ -227,6 +223,19 @@ float noise3(vec3 p, int seed)
 	vec4 z = mix(low, high, f.z);
 	return mix(mix(z.x, z.y, f.x), mix(z.z, z.w, f.x), f.y);
 }
+#ifdef SPACE
+#include "sr_space.h"
+#endif
+vec3 real_sky(vec3 dir, int octaves)
+{
+#ifdef SPACE
+	return space_sky(dir, octaves);
+#endif
+	if (night.w <= 0.0) return blue_sky(dir, octaves);
+	if (night.w >= 1.0) return night_sky(dir, octaves);
+	return mix(blue_sky(dir, octaves), night_sky(dir, octaves), night.w);
+}
+// A car that blows up: a flash, a ball of fire that rolls over itself and cools, the dark smoke that it turns into, embers, and its light on everything.
 vec3 blast_place(int i) { float t = blast_at[i].w; return blast_at[i].xyz + blast_go[i].xyz * (1.0 - exp(-t * 2.6)) / 2.6 * 0.55; }
 vec3 heat(float h) // the colour of fire, from dark red to white
 {
@@ -240,6 +249,10 @@ vec3 flame(float h)
 	c = mix(c, vec3(1.00, 0.87, 0.40), smoothstep(0.50, 0.80, h));
 	return mix(c, vec3(1.00, 0.985, 0.90), smoothstep(0.78, 1.08, h));
 }
+#ifdef SPACE
+#include "sr_stones.h"
+#include "sr_ground.h"
+#endif
 const int PUFFS = 12;
 vec4 fire_and_smoke(int i, vec3 from, vec3 dir, float far, float jitter)
 {
@@ -573,30 +586,67 @@ vec3 beams(vec3 from, vec3 dir, float far, float air)
 	}
 	return sum;
 }
-// Fog that lies on the ground in banks and drifts with the wind: how much of it is between the eye and the end of the look.
-float fog_between(vec3 from, vec3 dir, float far)
+// Fog in wide soft banks: how much of it is between the eye and the end of the look (x), and how bright what one sees of it is (y: 1, more where the light falls on a bank, less behind one).
+// The banks belong to the place: one drives through them, they do not come along. (Three places a fixed way before the camera were asked before: what they said slid over the picture
+// with the car, and from high above the mist at the knees stood there as big smears.) So the look is asked all the way, and what is near is asked closer. Only the wind moves them, slowly.
+float bank_at(vec3 p, vec2 blown, float fine)
 {
-	const float high = 26.0;
-	float rise = dir.y * far / high, all = abs(rise) < 0.01 ? 1.0 - rise * 0.5 : (1.0 - exp(-clamp(rise, -6.0, 40.0))) / clamp(rise, -6.0, 40.0);
-	float much = 0.0074 * far * min(all, 1.6);
-	if (much * 0.34 * night.z > 3.6)
-		return 1.0; // nothing is seen through this much of it, whatever its banks are like
-	// Below that, down to the knees, mist lies on the ground in rags that the wind draws out.
-	float lower = dir.y * far / 3.6, lies = abs(lower) < 0.01 ? 1.0 : (1.0 - exp(-clamp(lower, -2.0, 40.0))) / clamp(lower, -2.0, 40.0), rags = 0.0;
-	// Banks: what it is like at three places along the look.
-	float banks = 0.0;
-	for (int k = 0; k < 3; k++)
+	// Heaps that the wind has folded; they lean, so that they have a shape upwards too.
+	vec2 q = (p.xz - blown) * 0.0115 + vec2(p.y * 0.017, p.y * 0.009);
+	float wide = noise2(q, 231u);
+	q += (wide - 0.5) * vec2(0.9, -0.7);
+	float n = noise2(q * 1.9 + 3.1, 232u) * 0.62 + wide * 0.38;
+	if (fine > 0.01)
+		n += (noise2(q * 5.3 + vec2(-more.x * 0.045, more.x * 0.03), 236u) - 0.5) * 0.30 * fine;
+	return n;
+}
+vec2 fog_between(vec3 from, vec3 dir, float far)
+{
+	const float high = 30.0;
+	float thick = 0.0074 * night.z;
+	float rise0 = dir.y * far / high, all = abs(rise0) < 0.01 ? 1.0 - rise0 * 0.5 : (1.0 - exp(-clamp(rise0, -6.0, 40.0))) / clamp(rise0, -6.0, 40.0);
+	if (thick * far * min(all, 1.12) * 0.45 > 3.6)
+		far = min(far, 420.0); // nothing is seen behind that
+	bool rich = roads.z >= 100u;
+	int steps = rich ? 12 : 7;
+	float reach = min(far, 300.0), t0 = 0.0, through = 1.0, bright = 0.0;
+	vec2 blown = wind.xz * more.x * 0.35;
+	vec3 to_light = sun.xyz * 16.0;
+	for (int k = 0; k < steps && through > 0.02; k++)
 	{
-		vec3 p = from + dir * min(far, 190.0) * (k == 0 ? 0.10 : k == 1 ? 0.36 : 0.86);
-		vec2 q = p.xz * 0.021 - wind.xz * more.x * 0.021 * 1.4 + vec2(p.y * 0.030, -more.x * 0.03);
-		float wide = noise2(q, 231u);
-		q += (wide - 0.5) * 0.9; // the wind has folded them
-		banks += k == 2 ? wide / 3.0 : (wide * 0.58 + noise2(q * 2.7 + 3.1, 232u) * 0.42) / 3.0;
-		if (k == 1 && lies > 0.05)
-			rags = smoothstep(0.40, 0.80, noise2(q * vec2(6.1, 9.0) - more.x * 0.05, 233u));
+		float e = float(k + 1) / float(steps), t1 = reach * e * (0.22 + 0.78 * e), t = 0.5 * (t0 + t1);
+		vec3 p = from + dir * t;
+		float n = bank_at(p, blown, rich ? smoothstep(130.0, 50.0, t) : 0.0), bank = smoothstep(0.27, 0.73, n);
+		float much = thick * min(exp(-dir.y * t / high), 1.12) * mix(0.42, 1.68, bank) * (t1 - t0), stop = exp(-much);
+		// Towards the light there is less of it: the lit side of a bank. More: its dark side.
+		float lit = 1.0;
+		if (rich && t < 200.0)
+			lit += clamp((n - bank_at(p + to_light, blown, 0.0)) * 1.5, -0.30, 0.38) * smoothstep(200.0, 110.0, t);
+		bright += through * (1.0 - stop) * lit;
+		through *= stop;
+		t0 = t1;
 	}
-	much = much * mix(0.34, 1.85, smoothstep(0.24, 0.72, banks)) + 0.0115 * min(far, 170.0) * min(lies, 2.2) * rags;
-	return 1.0 - exp(-much * night.z);
+	float seen = 1.0 - through;
+	if (far > reach) // the rest of it, far away: its banks are not told apart any more
+	{
+		float rise = dir.y * (far - reach) / high, rest = exp(-dir.y * reach / high) * (abs(rise) < 0.01 ? 1.0 - rise * 0.5 : (1.0 - exp(-clamp(rise, -6.0, 40.0))) / clamp(rise, -6.0, 40.0));
+		float stop = exp(-thick * (far - reach) * min(rest, 1.12));
+		bright += through * (1.0 - stop);
+		through *= stop;
+	}
+	float a = 1.0 - through;
+	return vec2(a, a > 1e-4 ? bright / a : 1.0);
+}
+// Thin mist that lies on the ground there, as long as the look is in it: it is fixed to the ground, and the wind draws it out slowly.
+float fog_low(vec3 world, vec3 n, vec3 dir, float far)
+{
+	float level = smoothstep(0.55, 0.90, n.y);
+	if (level < 0.01 || far > 220.0)
+		return 0.0;
+	vec2 g = world.xz - wind.xz * more.x * 0.22;
+	float rags = noise2(g * 0.045, 233u) * 0.60 + noise2(g * 0.13 + 7.0, 234u) * 0.28 + noise2(g * 0.37, 235u) * 0.12;
+	float way = min(1.1 / max(-dot(n, dir), 0.035), min(far, 30.0));
+	return (1.0 - exp(-0.030 * way * smoothstep(0.36, 0.78, rags) * night.z)) * level * smoothstep(220.0, 90.0, far) * smoothstep(2.0, 14.0, far);
 }
 // After the rain, with the sun behind the look: red outside, violet inside.
 vec3 rainbow(vec3 dir)
@@ -610,6 +660,70 @@ vec3 rainbow(vec3 dir)
 	vec3 pale = vec3(smoothstep(0.42, 0.80, q) * smoothstep(1.25, 0.92, q), smoothstep(0.18, 0.52, q) * smoothstep(0.92, 0.58, q), smoothstep(-0.20, 0.18, q) * smoothstep(0.62, 0.30, q));
 	return (bow * 0.17 + pale * 0.045 + smoothstep(40.8, 30.0, angle) * 0.018) * there * smoothstep(0.0, 0.05, dir.y);
 }
+#ifdef SPACE
+// The shadow of the place: the stone and the stands, the roads above, the hills. The picture tells how high stands what the sun meets first, in pages of
+// 120 x 120 dots (and a border of 4), only where one drives; its first rows say where each page lies. The light that lies in the points has the sun
+// everywhere there, and here it is taken away again.
+float arena_shadow(vec3 world, vec3 n, float dot_size);
+// Is this place a part of the track? road[] holds what lies before and behind the camera, some hundred metres.
+float on_track(vec3 p)
+{
+	float best = 0.0;
+	for (int k = 0; k + 1 < int(roads.x); k++)
+	{
+		vec4 l0 = road[2 * k], r0 = road[2 * k + 1];
+		if (r0.w < 0.5)
+			continue;
+		vec3 l1 = road[2 * k + 2].xyz, r1 = road[2 * k + 3].xyz, a = 0.5 * (l0.xyz + r0.xyz), d = 0.5 * (l1 + r1) - a, to = p - a;
+		if (dot(to, to) > 6400.0)
+			continue;
+		vec3 s0 = r0.xyz - l0.xyz, s1 = r1 - l1;
+		float d0 = dot(to, normalize(d - s0 * dot(d, s0) / dot(s0, s0))), d1 = dot(a + d - p, normalize(d - s1 * dot(d, s1) / dot(s1, s1)));
+		if (d0 < -0.3 || d1 < -0.3 || d0 + d1 < 0.1)
+			continue;
+		float t = clamp(d0 / (d0 + d1), 0.0, 1.0);
+		vec3 s_ = mix(s0, s1, t), side = normalize(s_), up = normalize(cross(side, d)), off = to - d * t;
+		float wide = 0.5 * length(s_), over = dot(off, up);
+		best = max(best, smoothstep(wide + 4.0, wide + 1.0, abs(dot(off, side))) * smoothstep(11.0, 8.0, abs(over)));
+	}
+	return best;
+}
+// The air of each place: what is far away takes the colour of the sky behind it.
+vec3 place_air(vec3 dir, out float reach)
+{
+	int place = int(space.x + 0.5);
+	float to_sun = max(dot(dir, sun.xyz), 0.0);
+	reach = place == 2 ? mix(5200.0, 620.0, space.y) : place == 3 ? mix(4300.0, 2100.0, space.y) : place == 4 ? 60000.0 : mix(9000.0, 470.0, space.y); // sand in the air
+	return place == 2 ? vec3(0.235, 0.385, 0.490) + vec3(0.16, 0.17, 0.14) * pow(to_sun, 6.0) : place == 3 ? vec3(0.325, 0.128, 0.118) + vec3(0.50, 0.24, 0.03) * pow(to_sun, 3.0) : place == 4 ? vec3(0.10, 0.08, 0.13) : mix(vec3(0.165, 0.098, 0.190), vec3(0.400, 0.268, 0.168) + vec3(0.22, 0.13, 0.05) * pow(to_sun, 4.0), 0.85 * space.y);
+}
+float arena_shadow(vec3 world, vec3 n, float dot_size)
+{
+	ivec2 whole = textureSize(uShadow, 0);
+	if (whole.x != 4096 || texelFetch(uShadow, ivec2(0, 16), 0).x * 65535.0 < 21000.0)
+		return 0.0;
+	float each = texelFetch(uShadow, ivec2(1, 16), 0).x * 6.5535; // metres each dot
+	vec3 to = sun.xyz, x = normalize(cross(vec3(0.0, 1.0, 0.0), to)), y = cross(to, x), p = world + n * mix(1.50, 0.25, smoothstep(0.0, 0.55, dot(n, to))) + to * (0.25 + min(dot_size * 7.0, 9.0) + 2.2 * (1.0 - smoothstep(0.10, 0.50, dot(n, to)))); // far land is drawn with fewer faces than the land that threw the shadow: it must not lie in it // what the sun only grazes would lie in its own shadow
+	vec2 g = vec2(dot(p, x), -dot(p, y)) / (each * 120.0) + 128.0;
+	if (any(lessThan(g, vec2(0.0))) || any(greaterThanEqual(g, vec2(256.0))))
+		return 0.0;
+	ivec2 c = ivec2(g);
+	int page = int(texelFetch(uShadow, ivec2((c.y * 256 + c.x) & 4095, (c.y * 256 + c.x) >> 12), 0).x * 65535.0 + 0.5) - 1;
+	if (page < 0)
+		return 0.0;
+	vec2 base = vec2(float(page & 31) * 128.0, 20.0 + float(page >> 5) * 128.0), at = base + 4.0 + fract(g) * 120.0;
+	float high = (p.y + 500.0) / 2000.0, first = texelFetch(uShadow, ivec2(at), 0).x;
+	// What is far from the place it darkens has a soft shadow, as the sun is no point; and far from the eye the dots of the picture take many of these.
+	float fine = 0.25 / each, soft = max(clamp(max(first - high, 0.0) * 2000.0 / max(to.y, 0.2) * 0.0060, 0.40, 1.9) * 1.15 * fine, min(dot_size * 2.2 * fine, 4.0)), most = 0.0;
+	for (int k = 0; k < 8; k++)
+	{
+		float turn = 2.39996 * float(k), part = sqrt((float(k) + 0.5) / 8.0) * max(soft, 0.45);
+		vec2 q = clamp(at + vec2(cos(turn), sin(turn)) * part * 1.6, base + 1.0, base + 127.0) - 0.5, f = fract(q);
+		vec4 one = step(vec4(high), textureGather(uShadow, (floor(q) + 1.0) / vec2(whole), 0)); // 1 where something stands before the sun
+		most += mix(mix(one.w, one.z, f.x), mix(one.x, one.y, f.x), f.y);
+	}
+	return most / 8.0;
+}
+#endif
 // The shadow that the cars throw away from the sun: each one a long low body, softer further away from it.
 float car_shadow(vec3 world, int own)
 {
@@ -992,12 +1106,14 @@ float snow_on(vec3 world, vec3 n, vec3 scene, float dot_size, float roof, float 
 	float up = n.y;
 	if (up < 0.22)
 		return 0.0;
+	// One cover that goes on and on, and only here and there so thin that the ground comes through: softly, over metres. (Until 3.1.2 it lay in sharp patches drawn out by the
+	// wind: black and white like the hide of an animal.)
 	vec2 blows = normalize(wind.xz + vec2(1e-4, 0.0)), p = world.xz, g = vec2(dot(p, blows), dot(p, vec2(-blows.y, blows.x)));
 	float fine = smoothstep(0.45, 0.10, dot_size), mid = smoothstep(2.2, 0.6, dot_size);
-	float bed = noise2(p * 0.075, 261u) * 0.42 + mix(0.5, noise2(p * 0.31, 262u), mid) * 0.26 + mix(0.5, noise2(vec2(g.x * 0.16, g.y * 0.95), 263u), mid) * 0.22 + mix(0.5, noise2(p * 2.3, 264u), fine) * 0.10;
-	float edge = mix(0.95, 0.30, track.z), soft = mix(0.16, 0.085, fine);
+	float bed = noise2(p * 0.021, 261u) * 0.44 + noise2(vec2(g.x * 0.060, g.y * 0.105), 262u) * 0.32 + mix(0.5, noise2(p * 0.37, 263u), mid) * 0.15 + mix(0.5, noise2(p * 1.7, 264u), fine) * 0.09;
+	float edge = mix(0.98, 0.10, sqrt(track.z)), soft = mix(0.30, 0.20, fine);
 	float full = smoothstep(edge - soft, edge + soft, bed);
-	float dust = track.z * (0.25 + 0.25 * bed); // what lies too thin to hide the colour
+	float dust = track.z * (0.34 + 0.30 * bed); // what lies too thin to hide the colour
 	float grass = smoothstep(0.01, 0.09, scene.g - max(scene.r, scene.b)), steep = 1.0 - smoothstep(0.90, 0.975, up);
 	float holds = smoothstep(0.22, 0.60, up);
 	if (steep > 0.0 && grass < 1.0 && w < 420.0)
@@ -1009,17 +1125,19 @@ float snow_on(vec3 world, vec3 n, vec3 scene, float dot_size, float roof, float 
 		holds *= 1.0 - 0.72 * smoothstep(0.07, 0.17, busy) * steep * (1.0 - grass);
 	}
 	float most = max(scene.r, max(scene.g, scene.b)), lamp = smoothstep(0.86, 0.98, most) * smoothstep(0.25, 0.5, most - min(scene.r, min(scene.g, scene.b))); // what shines stays clear
-	return max(full * 0.96, dust) * holds * (1.0 - roof) * (1.0 - 0.8 * lamp) * mix(1.0, 0.85, smoothstep(300.0, 900.0, w));
+	return max(full * 0.985, dust) * holds * (1.0 - roof) * (1.0 - 0.8 * lamp) * mix(1.0, 0.85, smoothstep(300.0, 900.0, w));
 }
 // Snow under this sky: soft light from above, bluish where it is hidden, small sparks.
 vec3 snow_light(vec3 world, vec3 n, vec3 eye, float dot_size, float dim, float roof, vec3 lamp)
 {
 	float fine = smoothstep(0.10, 0.02, dot_size), mid = smoothstep(0.7, 0.15, dot_size);
 	vec2 p = world.xz;
-	float a = mix(0.5, noise2(p * 1.9, 271u), mid), b = mix(0.5, noise2(p * 7.5, 272u), fine), ax = mix(0.5, noise2(p * 1.9 + vec2(0.35, 0.2), 271u), mid), bx = mix(0.5, noise2(p * 7.5 + vec2(0.4, 0.2), 272u), fine);
-	float slope = (a - ax) * 0.60 + (b - bx) * 0.16; // small waves, lit from one side
-	float day = sunlit() * (1.0 - roof), lit = clamp(0.44 + 0.60 * clamp(dot(n, vec3(0.45, 0.79, 0.42)), 0.0, 1.0) + slope * 0.40, 0.60, 1.05);
-	vec3 white = mix(vec3(0.895, 0.920, 0.965), vec3(0.985, 0.975, 0.950), day * clamp(dot(n, sun.xyz) * 1.2 + 0.2, 0.0, 1.0)) * mix(vec3(0.80, 0.90, 1.0) * lit, vec3(lit), smoothstep(0.55, 0.90, lit)) * mix(more.w, 1.0, 0.72 * (1.0 - night.x));
+	// Waves of two sizes and a fine grain, lit from one side: what turns to the sky is white, what turns away is blue.
+	float wave = smoothstep(4.0, 1.0, dot_size), big = mix(0.5, noise2(p * 0.42, 270u), wave), big2 = mix(0.5, noise2(p * 0.42 + vec2(0.30, 0.17), 270u), wave);
+	float a = mix(0.5, noise2(p * 1.7, 271u), mid), b = mix(0.5, noise2(p * 7.5, 272u), fine), ax = mix(0.5, noise2(p * 1.7 + vec2(0.35, 0.2), 271u), mid), bx = mix(0.5, noise2(p * 7.5 + vec2(0.4, 0.2), 272u), fine);
+	float slope = (big - big2) * 1.05 + (a - ax) * 0.42 + (b - bx) * 0.10;
+	float day = sunlit() * (1.0 - roof), lit = clamp(0.52 + 0.50 * clamp(dot(n, vec3(0.45, 0.79, 0.42)), 0.0, 1.0) + slope * 0.46, 0.62, 1.06);
+	vec3 white = mix(vec3(0.925, 0.945, 0.975), vec3(1.000, 0.985, 0.955), day * clamp(dot(n, sun.xyz) * 1.2 + 0.2, 0.0, 1.0)) * mix(vec3(0.74, 0.86, 1.02) * lit, vec3(lit), smoothstep(0.60, 0.94, lit)) * mix(more.w, 1.0, 0.72 * (1.0 - night.x));
 	white *= mix(vec3(1.0), vec3(0.46, 0.55, 0.76), night.x * 0.75);
 	white *= mix(vec3(0.62, 0.72, 0.92) * dim, vec3(1.0), dim);
 	white += vec3(0.86, 0.90, 0.96) * lamp * lit;
@@ -1047,6 +1165,9 @@ void main()
 	vec3 light = vec3(0.0);
 	vec3 ray = ray_at(v, uv), eye = normalize(ray);
 	seen_from = v.position.xyz;
+#ifdef SPACE
+	space_eye = v.position.xyz;
+#endif
 	float cover = state.x, rain = state.y, wet = state.z, pools = state.w;
 	uint frame = uint(more.x * 120.0);
 	vec3 seen_slope = vec3(0.0);
@@ -1093,7 +1214,9 @@ void main()
 		// The city that is painted at the edge of that sky stands dark before the clouds. Its lit walls went through as loose pieces
 		// that floated in the air: they are warm, the lamps are white or blue.
 		float city = step(1.5, track.x), wall = city * smoothstep(0.05, 0.17, scene.r - scene.b) * smoothstep(0.98, 0.88, scene.g);
-		light *= 1.0 - 0.80 * city * smoothstep(0.24, 0.07, max(scene.r, max(scene.g, scene.b)));
+		// It stands kilometres away: whatever falls or hangs in the air hides most of it. (It was the same black in the thickest snow: blocks without a house.)
+		float hides = clamp(max(1.25 * smoothstep(0.02, 0.45, rain), 1.6 * night.z), 0.0, 1.0), dark = mix(mix(0.80, 0.52, (1.0 - night.x) * cover), 0.10, hides);
+		light *= 1.0 - dark * city * smoothstep(0.24, 0.07, max(scene.r, max(scene.g, scene.b)));
 		if (real.z > 0.0)
 			light += max(scene - tone * 0.8 - 0.10, vec3(0.0)) * smoothstep(0.42, 0.80, scene.g) * min(track.x, 1.0) * (1.0 - wall) * (1.0 - stays) * mix(0.80, 1.0, night.x);
 	}
@@ -1125,10 +1248,13 @@ void main()
 			car_at = -1;
 		car_seen = car_at;
 		// What is seen from below, or from above, keeps the rain away from what is under it.
-		if (!plain && car_at < 0 && sky < 0.5 && w < 130.0 && abs(up) > 0.30 && ((uint(at.x) ^ frame) & 1u) == 0u && ((uint(at.y) ^ (frame >> 1u)) & 1u) == 0u)
+		if (!plain && car_at < 0 && sky < 0.5 && w < 230.0 && ((uint(at.x) ^ frame) & 1u) == 0u && ((uint(at.y) ^ (frame >> 1u)) & 1u) == 0u)
 		{
 			int layer = LAYER(world.y);
-			imageAtomicOr(uRoof, (ivec2(floor(world.xz * 0.5)) & 2047) + WORD(layer), 1u << uint(layer & 31));
+			if (abs(up) > 0.30)
+				imageAtomicOr(uRoof, (ivec2(floor(world.xz * 0.5)) & 2047) + WORD(layer), 1u << uint(layer & 31));
+			else
+				imageAtomicOr(uRoof, WALL(ivec2(floor(world.xz * 0.5))), 1u << WALL_LAYER(world.y));
 		}
 		float roof = !plain && w < 380.0 ? covered(world) : 0.0;
 		rain *= 1.0 - roof;
@@ -1164,7 +1290,7 @@ void main()
 			soft = normalize(mix(normalize(cross(top, fwd) * own.x + top * max(own.y + 0.38, 0.06) / 0.34 + fwd * own.z / 7.0), round, 0.22));
 		}
 		vec3 bumps = vec3(0.0);
-		float film, shine, blur, deep = 0.0, crown = 0.0;
+		float film, shine, blur, deep = 0.0, crown = 0.0, track_here = 0.0;
 		if (car_at >= 0)
 		{
 			// Paint does not drink water: a clear skin that shines, and drops on it, drawn as fine as the picture allows in the last step.
@@ -1192,6 +1318,18 @@ void main()
 			blur = mix(mix(2.4, 1.7, real.z * (1.0 - wet)), 0.1, pool);
 			shine = max(shine, 0.16 * night.x * flat_part);
 			shine = max(shine, 0.40 * real.z * flat_part * smoothstep(150.0, 50.0, w) * smoothstep(0.09, 0.01, scene.g - max(scene.r, scene.b))); // rolled smooth by the wheels: a little of what stands along the track is seen in it, also in the dry
+#ifdef SPACE // the road of the great races out there is varnished; the ground of the planet, far below it, is not
+			float road = roads.x > 1u ? on_track(world) : 0.0;
+			track_here = road;
+			shine = 0.95 * real.z * road * smoothstep(0.0, 0.40, up) * smoothstep(420.0, 120.0, w);
+			blur = 1.3;
+			if (space.x > 1.5 && space.x < 2.5 && road < 0.01)
+			{
+				// The sea of the world of ice lies flat, frozen: it shows the sky, the hills and the lights over it.
+				float lake = smoothstep(1.6, 0.9, abs(world.y + 77.9)) * smoothstep(0.985, 0.998, up);
+				shine = max(shine, 0.80 * real.z * lake * smoothstep(2600.0, 700.0, w)), blur = mix(blur, 0.6, lake);
+			}
+#endif
 			shine *= mix(1.0, 0.30, smoothstep(70.0, 380.0, w)); // further away it is too rough to be a mirror
 			film *= mix(1.0, 0.70, smoothstep(150.0, 600.0, w));
 			if (rain > 0.02 && track.y < 0.5 && flat_part > 0.0 && w < 45.0)
@@ -1265,6 +1403,10 @@ void main()
 			if (car_at >= 0) // the dark ground below, the bright line where the sky begins
 				open *= mix(1.0, mix(0.42, 1.0, smoothstep(-0.12, 0.05, bounce.y)) * (1.0 + 0.55 * exp(-pow((bounce.y - 0.11) / 0.09, 2.0))), real.x);
 			image = mix(open * (1.0 - 0.75 * roof), hit * mix(1.0, 0.86, cover), found);
+#ifdef SPACE
+			if (car_at < 0)
+				image *= 1.35; // so little light is out there that a true mirror would show nothing
+#endif
 		}
 		// Less light under the clouds; what drinks water is darker while it is wet.
 		float dim = 1.0; // what stands around it takes this much of its light
@@ -1383,6 +1525,25 @@ void main()
 		if (day > 0.004)
 		{
 			float shadow = w < 90.0 ? car_shadow(world, car_at) : 0.0;
+#ifdef SPACE
+			float arena = arena_shadow(world, car_at >= 0 ? round : n, dot_size);
+			shadow *= 1.0 - arena;
+			if (car_at >= 0)
+				stays *= 1.0 - 0.30 * arena; // paint keeps its colour, it only passes from the sun into the shade
+			else
+			{
+				float top = max(scene.r, max(scene.g, scene.b)), lamp = smoothstep(0.86, 0.96, top) * smoothstep(0.50, 0.66, top - min(scene.r, min(scene.g, scene.b)));
+				lamp = max(lamp, smoothstep(0.45, 0.62, scene.r) * smoothstep(0.76, 0.84, scene.g / max(scene.r, 0.01)) * smoothstep(0.42, 0.28, scene.b / max(scene.r, 0.01))); // the yellow signs that float over the track have the place of what is behind them
+				int place = int(space.x + 0.5);
+				if (place == 3) lamp = max(lamp, smoothstep(0.90, 0.98, scene.r) * smoothstep(0.72, 0.88, scene.g)); // the whitest lava: it was taken for stone in the shade, and had grey spots
+				vec3 shade = place == 2 ? vec3(0.414, 0.529, 0.782) : place == 3 ? vec3(0.5405, 0.3565, 0.3565) : place == 4 ? vec3(0.391, 0.414, 0.575) : vec3(0.46, 0.414, 0.62), full = place == 2 ? vec3(1.25, 1.24, 1.22) : place == 3 ? vec3(1.38, 1.17, 0.92) : place == 4 ? vec3(1.28, 1.18, 1.06) : vec3(1.30, 1.20, 1.06); // the two lights of these places, see luzes.py
+				vec3 left = mix(vec3(1.0), mix(shade, full, 0.175) / mix(shade, full, pow(clamp(0.113 + 1.133 * max(dot(n, sun.xyz), 0.0), 0.0, 1.0), 0.8)), arena * (1.0 - lamp));
+				float least = min(left.r, min(left.g, left.b));
+				light += scene * stays * (left - least);
+				stays *= least;
+				space_ground(place, world, n, scene, w, dot_size, arena, roof, track_here, light, stays);
+			}
+#endif
 			float lit = clamp(dot(round, sun.xyz) * 1.25 + 0.10, 0.0, 1.0) * (1.0 - shadow);
 			stays *= mix(1.0, mix(car_at >= 0 ? 0.90 : 0.94, 1.03, lit) * (1.0 - (car_at >= 0 ? 0.12 : 0.36) * shadow), day);
 			light += scene * (car_at >= 0 ? vec3(0.045) : vec3(0.070, 0.045, 0.004)) * lit * day;
@@ -1430,7 +1591,7 @@ void main()
 				float fresh = w < 90.0 ? wheels_at(r.s, r.x) : 0.0;
 				thin.y = max(thin.y, 0.9 * fresh);
 				snow_way = r.up; // smooth, not plate by plate
-				float here = max(thin.x * 0.93, 0.16 * track.z) * (1.0 - 0.80 * thin.y);
+				float here = max(thin.x * 0.95, 0.22 * track.z) * (1.0 - 0.72 * thin.y);
 				wetted = thin.y * close;
 				thinly = close;
 				if (w < 80.0 && close > 0.02)
@@ -1454,10 +1615,21 @@ void main()
 						h *= 1.0 - 0.62 * fresh;
 						if (h > over + 0.010)
 						{
+							// Exactly where it meets it: a step that begins elsewhere for each dot left a grain in the heaps.
+							float out_at = min(back + run * 0.125, run);
+							for (int j = 0; j < 4 && k < 8; j++)
+							{
+								float half_at = 0.5 * (back + out_at), hj = heap_at(r.s + ds * half_at, r.x + dx * half_at, r.wide) * much * (1.0 - 0.62 * fresh);
+								if (hj > half_at * steep + 0.010)
+									back = half_at, h = hj;
+								else
+									out_at = half_at;
+							}
+							s = r.s + ds * back, x = r.x + dx * back;
 							float e = max(0.24, dot_size * 2.0), hs = heap_at(s + e, x, r.wide) * much, hx = heap_at(s, x + e, r.wide) * much;
 							snow_place = world - eye * back;
 							snow_way = normalize(r.up - (r.dir * (hs - h) + r.side * (hx - h)) / e * 0.55);
-							float heaped = smoothstep(0.010, 0.045, h);
+							float heaped = smoothstep(0.005, 0.115, h);
 							here = mix(here, 0.99, heaped);
 							wetted *= 1.0 - heaped;
 							thinly *= 1.0 - heaped;
@@ -1515,12 +1687,18 @@ void main()
 	if (night.z > 0.002)
 	{
 		// The fog takes its light from the sky; the sun or the moon makes it glow around itself. Signs shine through it.
-		float far = sky > 0.5 ? 4000.0 : long_look, a = fog_between(v.position.xyz, eye, far) * (1.0 - 0.45 * burns);
+		float far = sky > 0.5 ? 4000.0 : long_look;
+		vec2 banks = fog_between(v.position.xyz, eye, far);
+		float a = banks.x;
+		if (sky < 0.5 && car_seen < 0)
+			a = 1.0 - (1.0 - a) * (1.0 - fog_low(world, n, eye, far));
+		a *= 1.0 - 0.45 * burns;
 		a = min(a, 0.965);
 		float to_sun = max(dot(eye, sun.xyz), 0.0), clear = 1.0 - smoothstep(0.3, 0.9, cover);
 		vec3 day_fog = mix(mix(vec3(0.660, 0.690, 0.725), vec3(0.735, 0.758, 0.795), track.y), tone / max(luma(tone), 0.08) * 0.62, 0.26 * (1.0 - sun.w)) * mix(1.0, 0.80, cover) + vec3(0.30, 0.25, 0.16) * pow(to_sun, 6.0) * sunlit();
 		vec3 dark_fog = vec3(0.082, 0.098, 0.140) + vec3(0.16, 0.19, 0.25) * (0.35 * pow(to_sun, 8.0) + 0.6 * pow(to_sun, 60.0)) * clear + tone * 0.05;
 		vec3 fog = mix(day_fog, dark_fog, night.x) * mix(1.0, more.w, 0.5) + (more.z > 0.002 ? more.z * 0.24 * lit_clouds(eye) : 0.0);
+		fog *= mix(1.0, banks.y, 0.9);
 		stays *= 1.0 - a;
 		light = light * (1.0 - a) + fog * a;
 		grey *= 1.0 - a;
@@ -1640,6 +1818,12 @@ void main()
 		light = light * (1.0 - mist.a) + mist.rgb;
 		stays *= 1.0 - mist.a;
 	}
+#ifdef SPACE
+	if (int(space.x + 0.5) == 3) // the volcanoes of the temple, and its storm of fire
+		temple_fires(v.position.xyz, eye, sky > 0.5 ? 60000.0 : w * length(ray), space.y, light, stays);
+	if (stones.x + stones.y > 0.0)
+		stones_fall(v.position.xyz, eye, sky > 0.5 ? 6000.0 : w * length(ray), sky < 0.5, car_seen < 0, world, n, scene, 0.0, light, stays);
+#endif
 	if (view[0].right.w > 5.5) // tests: what is taken for a car, and what close to one is not
 	{
 		vec3 place = v.position.xyz + ray * w;
@@ -1669,6 +1853,18 @@ void main()
 			light = dot(rel, rel) < 12.0 && y > -0.35 ? vec3(z / 8.0 + 0.5, x / 8.0 + 0.5, 1.0) : vec3(0.0);
 		}
 	}
+#ifdef SPACE
+	bool sand = space.x < 1.5 && space.y > 0.004; float clear_ = sand ? mix(250.0, 22.0, space.y) : 250.0;
+	if (sky < 1.0 && w > clear_)
+	{
+		float reach, far = w * length(ray);
+		vec3 air = place_air(eye, reach);
+		float f = (1.0 - exp(-max(far - clear_, 0.0) / reach)) * (1.0 - sky) * (sand ? mix(1.0, 0.86 + 0.30 * (noise3(world * 0.011 + vec3(wind.x, 0.0, wind.z) * more.x * 0.10, 443) - 0.5), smoothstep(2600.0, 900.0, far)) : 1.0) * exp(-max(min(world.y, v.position.y) - 150.0 - (sand ? 2000.0 * space.y : 0.0) - (space.x > 1.5 && space.x < 2.5 ? 1500.0 * space.y : 0.0), 0.0) / 900.0); // the storm of ice reaches high up: what it hides is not drawn at all (srRange)
+		light = mix(light, air, f), stays *= 1.0 - f;
+	}
+	if (sky > 0.0)
+		light += (rand3(uvec3(at, 471u)) - 0.5) * (1.7 / 255.0) * sky; // the picture has few steps of dark colours: without this they show as rings
+#endif
 	if (view[0].right.w > 4.5 && view[0].right.w < 5.5 && w < 380.0)
 	{
 		// tests: how high the ceiling over every place is

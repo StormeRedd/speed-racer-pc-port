@@ -17,6 +17,8 @@ struct TextureReplacer
 	virtual int paint(const TextureDescriptor &) { return 0; }
 	// Changes whenever find() may answer differently for the same texture.
 	virtual uint32_t generation() const = 0;
+	// What stands in the way of the sun on a track in space (1 to 4): how far along its light the first thing is met, seen from the sun. Nothing while it is not there.
+	virtual Vulkan::ImageHandle shadow(int) { return {}; }
 };
 // The renderer's own textures are written by its shaders; replacements never are.
 static inline bool is_replacement(const Vulkan::Image &img)

@@ -38,6 +38,7 @@ namespace
         decltype(&srgpu_share) share;
         decltype(&srgpu_shared_handle) handle;
         decltype(&srgpu_doing) doing;
+        decltype(&srgpu_notes) notes;
     } g_lib = {};
     bool g_on = false;
 
@@ -52,6 +53,7 @@ namespace
 namespace srgpu
 {
     bool on() { return g_on; }
+    void notes(const char *path) { if (g_on && g_lib.notes) g_lib.notes(path); } // tests
 
     bool start()
     {
@@ -80,6 +82,7 @@ namespace srgpu
         get(g_lib.share, "srgpu_share");
         get(g_lib.handle, "srgpu_shared_handle");
         get(g_lib.doing, "srgpu_doing");
+        get(g_lib.notes, "srgpu_notes");
         SrGpuOptions o = {};
         o.structSize = sizeof(o);
         o.superSampling = number("SR_SS", srview::samples());

@@ -1,8 +1,10 @@
 #include <array>
 #include "sr_lobby.h"
 #include "sr_online.h"
+#include "sr_space.h"
 #include "sr_zone.h"
 #include "sr_weather.h"
+#include "sr_jumps.h"
 #include "sr_glass.h"
 #include "sr_fall.h"
 #include "sr_thunder.h"
@@ -35,11 +37,13 @@ bool srRaceOn();
 uint32_t srRaces();
 int srPlayers();
 
+void srWhoWrites(const void *at); // sr_fall.cpp
 namespace
 {
+    bool oldSteps() { static const bool o = std::getenv("SR_OLDSTEPS") != nullptr; return o; } // tests, to compare
     bool stands() { return srcfg::paused() && !srlobby::racing(); } // the settings are open, and the game waits for them
     using Clock = std::chrono::steady_clock;
-    using Data = ParallelGS::WeatherData;
+    using Data = ParallelGS::WeatherData; using ParallelGS::kCars;
     constexpr float kDamp = 0.24f; // how wet a track gets below snow
     std::atomic<bool> g_races{false}; // a race is on, and its results are not
     std::atomic<float> g_howls{0.0f}; // the wind of a race in the snow
@@ -65,25 +69,26 @@ namespace
     const uint8_t *g_mem = nullptr;
     std::atomic<float> g_wetness{0.0f};
     std::atomic<uint32_t> g_blown{0u}; // a car that blew up since the last picture
-    uint32_t word(uint32_t a) { uint32_t v = 0u; if (a >= 0x100000u && a < 0x4000000u - 4u) std::memcpy(&v, g_mem + (a & ~3u), 4); return v; }
+    uint32_t word(uint32_t a) { uint32_t v = 0u; if (a >= 0x100000u && a < 0x8000000u - 4u) std::memcpy(&v, g_mem + (a & ~3u), 4); return v; }
     float real(uint32_t a) { const uint32_t w = word(a); float v; std::memcpy(&v, &w, 4); return std::isfinite(v) ? v : 0.0f; }
     V vec(uint32_t a) { return {real(a), real(a + 4u), real(a + 8u)}; }
 
     // The borders of the track. The game keeps them as strips (count of points, address): pairs of points, left and right, each with how far along
     // its strip it is, from 0 to 1. A straight between two strips has none: it is drawn from the end of one to the start of the next.
-    struct Pair { V left, right; float at = 0.0f; bool on = true; };
+    struct Pair { V left, right; float at = 0.0f; bool on = true, air = false; };
     std::vector<Pair> g_road;
+    int spaceAt(int track);
     void findRoad()
     {
         g_road.clear();
         const auto good = [](V v) { return std::fabs(v.x) < 20000.0f && std::fabs(v.y) < 20000.0f && std::fabs(v.z) < 20000.0f; };
         std::vector<std::vector<Pair>> strips; std::vector<uint32_t> known;
-        for (uint32_t a = 0x100000u; a < 0x3FFFFF0u; a += 4u)
+        for (uint32_t a = 0x100000u; a < 0x7FFFFF0u; a += 4u)
         {
             uint32_t n, p; std::memcpy(&n, g_mem + a, 4);
             if (n < 6u || n > 4000u || (n & 1u)) continue;
             std::memcpy(&p, g_mem + a + 4u, 4);
-            if (p < 0x100000u || (p & 15u) || p + n * 16u >= 0x4000000u || std::fabs(real(p + 12u) - real(p + 28u)) > 1e-5f || real(p + n * 16u - 4u) > 1.02f || std::find(known.begin(), known.end(), p) != known.end()) continue;
+            if (p < 0x100000u || (p & 15u) || p + n * 16u >= 0x8000000u || std::fabs(real(p + 12u) - real(p + 28u)) > 1e-5f || real(p + n * 16u - 4u) > 1.02f || std::find(known.begin(), known.end(), p) != known.end()) continue;
             std::vector<Pair> strip; float before = -1e-4f; bool fits = true;
             for (uint32_t k = 0; fits && k < n / 2u; ++k)
             {
@@ -119,7 +124,7 @@ namespace
         const auto cross_over = [&](size_t from, size_t to)
         {
             const Pair a = strips[from].back(), b = strips[to].front(); const float far = length(middle(b) - middle(a)); const int n = std::max(1, static_cast<int>(far / 20.0f));
-            for (int k = 1; k < n; ++k) { const float t = float(k) / float(n); Pair p; p.left = a.left + (b.left - a.left) * t; p.right = a.right + (b.right - a.right) * t; add(p); }
+            for (int k = 1; k < n; ++k) { const float t = float(k) / float(n); Pair p; p.left = a.left + (b.left - a.left) * t; p.right = a.right + (b.right - a.right) * t; p.air = far > 90.0f; add(p); }
         };
         while (left)
         {
@@ -144,6 +149,33 @@ namespace
                 now = next;
             }
         }
+        // A strip that lies in another one (the same stretch, kept twice) goes: it took the room of what is further on, and every place had two answers.
+        size_t gone = 0;
+        if (spaceAt(srmods::track()) == 0)
+        {
+            const size_t all = g_road.size(); std::vector<bool> twice(all, false), drop(all, false); // the piece from this pair to the next; the pair
+            const auto lies_in = [&](V p, V way, size_t before) {
+                for (size_t j = 0; j + 1 < before; ++j)
+                {
+                    if (!g_road[j].on || twice[j]) continue;
+                    const V a = middle(g_road[j]), b = middle(g_road[j + 1]), d = b - a, to = p - a; if (dot(to, to) > 2500.0f || std::fabs(dot(unit(d), way)) < 0.90f) continue;
+                    const float t = dot(to, d) / std::max(dot(d, d), 0.01f); if (t < -0.02f || t > 1.02f) continue;
+                    const V side = (g_road[j].right - g_road[j].left) * (1.0f - t) + (g_road[j + 1].right - g_road[j + 1].left) * t, off = to - d * t; const float half = length(side) * 0.5f, across = dot(off, unit(side));
+                    if (std::fabs(across) < half * 0.55f && length(off - unit(side) * across) < 1.6f) return true;
+                }
+                return false; };
+            size_t begins = 0;
+            for (size_t k = 0; k + 1 < all; ++k)
+            {
+                if (!g_road[k].on) { begins = k + 1; continue; }
+                const V a = middle(g_road[k]), b = middle(g_road[k + 1]), way = unit(b - a);
+                twice[k] = begins > 0 && lies_in(a, way, begins) && lies_in(b, way, begins);
+            }
+            for (size_t k = 0; k < all; ++k) drop[k] = (k + 1 == all || twice[k] || !g_road[k].on) && (k == 0 || twice[k - 1] || !g_road[k - 1].on) && ((k + 1 < all && twice[k]) || (k > 0 && twice[k - 1]));
+            std::vector<Pair> kept; for (size_t k = 0; k < all; ++k) { if (drop[k]) { ++gone; continue; } Pair p = g_road[k]; if (twice[k]) p.on = false; kept.push_back(p); }
+            g_road.swap(kept);
+        }
+        if (gone) std::fprintf(stderr, "[road] %zu pairs lay in others\n", gone);
         std::fprintf(stderr, "[road] %zu strips, %zu pairs, %.0f m\n", strips.size(), g_road.size(), metres);
     }
     // Where on the track a place is: metres along it, across it; which way the track goes there.
@@ -157,8 +189,8 @@ namespace
             const V a = (m.left + m.right) * 0.5f, b = (n.left + n.right) * 0.5f, d = b - a, to = p - a;
             if (dot(to, to) > 1300.0f) continue;
             const float t = std::clamp(dot(to, d) / std::max(dot(d, d), 0.01f), 0.0f, 1.0f);
-            const V side = (m.right - m.left) * (1.0f - t) + (n.right - n.left) * t, off = to - d * t; const float half = length(side) * 0.5f, across = dot(off, unit(side)), away = length(off - unit(side) * std::clamp(across, -half, half));
-            if (away < best) { best = away; at = m.at + (n.at - m.at) * t; x = across; wide = half; way = d; }
+            const V side = (m.right - m.left) * (1.0f - t) + (n.right - n.left) * t, off = to - d * t; const float half = length(side) * 0.5f, across = dot(off, unit(side)), gap = length(off - unit(side) * std::clamp(across, -half, half)), away = off.y < 0.0f ? std::max(gap * 0.1f, gap - 0.45f * half) : gap; // a hollow road lies deep under the line between its borders
+            if (best > 5.9f ? away < best : away < best - 0.6f || (away < best + 0.6f && m.at < at)) { best = away; at = m.at + (n.at - m.at) * t; x = across; wide = half; way = d; }
         }
         return best < 6.0f;
     }
@@ -170,7 +202,7 @@ namespace
     void hideEffect(uint8_t *ram, Effect &e, bool yes)
     {
         if (!e.node || word(e.node) != 0x5E2DF0u || yes == e.hidden) return;
-        uint8_t &flags = ram[(e.node + 0xC4u) & 0x3FFFFFFu];
+        uint8_t &flags = ram[(e.node + 0xC4u) & 0x7FFFFFFu];
         flags = yes ? flags | 1u : flags & ~1u; e.hidden = yes;
     }
     void findEffects()
@@ -178,9 +210,9 @@ namespace
         const auto named = [](const char *name) -> uint32_t
         {
             const size_t n = std::strlen(name) + 1u;
-            for (uint32_t a = 0x600000u; a < 0x3FFFF00u; a += 4u)
+            for (uint32_t a = 0x600000u; a < 0x7FFFF00u; a += 4u)
                 if (word(a) == 0x5E2DF0u)
-                    if (const uint32_t text = word(a + 8u); text >= 0x600000u && text < 0x3FFFF00u && std::memcmp(g_mem + text, name, n) == 0) return a;
+                    if (const uint32_t text = word(a + 8u); text >= 0x600000u && text < 0x7FFFF00u && std::memcmp(g_mem + text, name, n) == 0) return a;
             return 0u;
         };
         g_gameSparks = g_gameHits = {};
@@ -202,6 +234,7 @@ namespace
         float night = 0.0f;               // a race of a track by day that is run at night
         float stars = 0.0f;               // the sky of a night in place of the painted one
         float fog = 0.0f, fogBegins = -100.0f, fogEnds = 1e9f;
+        int air = 0, airThen = 0; float turns = 1e9f; // the Grand Prix Space: 0 clear, 1 dust of stars, 2 the storm of the sun, 3 the weather of the place; what comes after it, and when
     };
     struct Camera { V position, dir, up; bool valid = false; };
     // The lightnings of a race are known from its start, so that they are the same for everybody who is in it.
@@ -220,15 +253,16 @@ namespace
         float cover = 0.0f, rain = 0.0f, wet = 0.0f, pools = 0.0f, flash = 0.0f, sinceFlash = 1000.0f;
         std::vector<Strike> strikes; size_t next = 0; // still to come: from next on
         Strike strike; float line = 0.0f, branches = 0.0f, reach = 0.0f; // the last one: how bright its line and its branches are, how far down it is
+        float air[4] = {}; // how much there is of each of them now
         float blue = 0.0f, night = 0.0f, stars = 0.0f, fog = 0.0f, cloudX = 0.0f, cloudZ = 0.0f, windTurn = 0.0f, windFast = 3.0f, pace = 1.0f / 120.0f;
-        V cars[8];
-        std::vector<std::pair<float, float>> passed[8]; // along and across the track
-        float slid[8] = {}, soaks[8] = {}, runsDown[8] = {}, runsOver[8] = {}; V leans[8]; // ... how much has gathered on it, how far that has run down its sides and over its top; which way down is for it
-        V was[8]; // how each car was going
-        float hitAt[8][4] = {}, hitGo[8][4] = {}, hitWay[8][4] = {}, hitLast[8] = {}, lens = 0.0f;
+        V cars[kCars];
+        std::vector<std::pair<float, float>> passed[kCars]; // along and across the track
+        float slid[kCars] = {}, soaks[kCars] = {}, runsDown[kCars] = {}, runsOver[kCars] = {}; V leans[kCars]; // ... how much has gathered on it, how far that has run down its sides and over its top; which way down is for it
+        V was[kCars]; // how each car was going
+        float hitAt[kCars][4] = {}, hitGo[kCars][4] = {}, hitWay[kCars][4] = {}, hitLast[kCars] = {}, lens = 0.0f;
         struct Struck { V at, go, from; float when = -100.0f, hard = 0.0f, tag = 0.0f; } struck[12]; // blows of metal, one after the other
-        struct Rift { float x = 0.0f, begun = -100.0f, ended = -100.0f, gone = 0.0f, press = 0.0f, deep = 0.0f, home = 0.0f, closed = 0.0f, burst = 99.0f, knocked = -100.0f, hard = 0.0f; uint32_t level = 0u; bool on = false; } rift[8]; // the fourth boost in a row, for each car
-        float saidLast[8] = {}, saidHard[8] = {}, struckLast[8] = {}, struckHard[8] = {}, rubs[8] = {}; V rubsFrom[8]; // where it touches, from the middle of the car
+        struct Rift { float x = 0.0f, begun = -100.0f, ended = -100.0f, gone = 0.0f, press = 0.0f, deep = 0.0f, home = 0.0f, closed = 0.0f, burst = 99.0f, knocked = -100.0f, hard = 0.0f; uint32_t level = 0u; bool on = false; } rift[kCars]; // the fourth boost in a row, for each car
+        float saidLast[kCars] = {}, saidHard[kCars] = {}, struckLast[kCars] = {}, struckHard[kCars] = {}, rubs[kCars] = {}; V rubsFrom[kCars]; // where it touches, from the middle of the car
          int struckNext = 0, struckNumber = 0;
         int still = 0;
         V blastAt[4], blastGo[4];
@@ -258,6 +292,8 @@ namespace
         default: return {false, 0.22f, 0.52f};
         }
     }
+    // The four places of the Grand Prix Space: 1 the belt of stones, 2 the world of ice, 3 the temple of the sun, 4 the black hole.
+    int spaceAt(int track) { return track >= 7 && track <= 10 ? track - 6 : 0; }
     bool isDry(const std::string &mode) { return mode == "sol" || mode == "nublado" || mode == "noite" || mode == "neblina" || mode == "nunca"; }
     bool isSnow(const std::string &mode) { return mode == "neve" || mode == "noiteneve" || mode == "nevasca"; }
     // How often what falls there is snow: never in the desert, most of all among the mountains.
@@ -398,6 +434,22 @@ namespace
             g.windFast = gale, g.plan.strong = 1.0f;
         else if (g.plan.snow)
             g.plan.strong = std::max(g.plan.strong, 0.62f), g.windFast *= 0.8f;
+        if (const int place = spaceAt(srmods::track())) // out there: no clouds, no rain, no night; a sky and a sun of its own
+        {
+            static const V suns[] = {{}, {-0.42f, 0.86f, -0.40f}, {0.62f, 0.50f, -0.50f}, {-0.45f, 0.50f, -0.55f}, {0.30f, 0.72f, 0.30f}};
+            const V &at = suns[place]; const float l = std::sqrt(at.x * at.x + at.y * at.y + at.z * at.z);
+            g.plan.sun = {at.x / l, at.y / l, at.z / l};
+            g.plan.begins = 1000000.0f, g.plan.ends = 1000001.0f, g.plan.wetFromStart = g.plan.snow = false;
+            g.plan.haze = g.plan.fog = g.plan.night = g.plan.stars = 0.0f, g.plan.blue = 1.0f;
+            const float which = g.roll(0.0f, 1.0f), later = g.roll(0.0f, 1.0f), when = g.roll(45.0f, 130.0f), other = g.roll(0.0f, 1.0f);
+            const auto draw = [](float x) { return x < 0.20f ? 0 : x < 0.42f ? 1 : x < 0.62f ? 2 : 3; };
+            const int asked = mode == "limpo" ? 0 : mode == "poeira" ? 1 : mode == "solar" ? 2 : mode == "proprio" ? 3 : -1;
+            g.plan.air = g.plan.airThen = asked >= 0 ? asked : draw(which);
+            if (asked < 0 && later < 0.55f) g.plan.airThen = (g.plan.air + 1 + int(other * 2.999f)) % 4, g.plan.turns = when;
+            if (const char *text = std::getenv("SR_AIR")) g.plan.air = g.plan.airThen = std::atoi(text) & 3; // tests
+            for (int i = 0; i < 4; ++i) g.air[i] = i == g.plan.air ? 1.0f : 0.0f;
+            std::fprintf(stderr, "[weather] out there: %d, then %d at %.0f s\n", g.plan.air, g.plan.airThen, g.plan.turns);
+        }
         static const char *forced = std::getenv("SR_SUN"); // tests: "blue,way,height" (the last two in degrees)
         if (forced)
         {
@@ -418,6 +470,8 @@ namespace
         g.fog = g.plan.fogBegins < 0.0f ? g.plan.fog : 0.0f;
         if (const char *text = std::getenv("SR_RAINPLAN")) // tests: "begins,ends,strong"
             std::sscanf(text, "%f,%f,%f", &g.plan.begins, &g.plan.ends, &g.plan.strong), g.plan.wetFromStart = g.plan.begins < 0.0f;
+        if (spaceAt(srmods::track())) // whoever asks for it, a test too: out there no water falls, lies on the road or runs over the glass
+            g.plan.begins = 1000000.0f, g.plan.ends = 1000001.0f, g.plan.wetFromStart = g.plan.snow = false, g.plan.haze = g.plan.fog = g.plan.night = g.plan.stars = 0.0f;
         const float full = g.plan.wetFromStart ? 1.0f : 0.0f;
         g.cover = std::max(std::max(full, std::clamp(g.plan.haze, 0.0f, 1.0f)), g.fog > 0.0f ? 0.55f + 0.42f * g.plan.fog : 0.0f);
         g.inside = srmods::track() == 4; // Aurora, below its dome
@@ -443,6 +497,7 @@ namespace
         if (g.left)
             g.race += dt;
         g.hurry = std::max(0.0f, g.hurry - dt);
+        for (int i = 0; i < 4; ++i) g.air[i] = towards(g.air[i], i == (g.race >= g.plan.turns ? g.plan.airThen : g.plan.air) ? 1.0f : 0.0f, dt / 9.0f);
         static const float often4 = std::getenv("SR_TOUR") ? 40.0f : 4.0f;
         const float quick = g.hurry > 0.0f ? dt * often4 : dt;
         // Clouds come some time before the first drops, and go after the last ones.
@@ -472,6 +527,7 @@ namespace
         g.driftZ = std::fmod(g.driftZ + dt * std::sin(g.windTurn) * hard, 4160.0f);
         g.driftY = std::fmod(g.driftY + dt * 1.35f, 83200.0f);
         g.pools = std::clamp(g.pools + (g.rain > 0.15f && !white ? dt * g.rain / 24.0f : -dt / 55.0f), 0.0f, 0.55f + 0.45f * g.plan.strong);
+        if (spaceAt(srmods::track())) g.rain = g.wet = g.pools = g.lies = g.snow = g.cover = g.fog = 0.0f;
         const float drifts = shared && !g.left ? 0.0f : dt * 0.012f * (1.0f + g.cover); // (while the others are waited for the clouds stand)
         g.cloudX += std::cos(g.windTurn) * drifts;
         g.cloudZ += std::sin(g.windTurn) * drifts;
@@ -553,17 +609,18 @@ namespace
         if (g_seek-- > 0) return 0u;
         g_seek = 12;
         const uint32_t used = word(word(0x5ED744u) + 4u), last = word(used + 0x14u); // the camera the game drew with last: of two that fit, the one that has it
-        for (uint32_t a = 0x680000u; a < 0x3FFFF00u; a += 4u)
+        for (uint32_t a = 0x680000u; a < 0x7FFFF00u; a += 4u)
             if (uint32_t two[2] = {}; word(a) == 0x5E71F0u)
                 if (const uint32_t n = cameras(a, two); n && (!g_turner || two[0] == last || (n > 1u && two[1] == last))) g_turner = a;
         const uint32_t n = cameras(g_turner, at);
         static int missed = 0; missed = n ? 0 : missed + 1;
         static const bool tells = std::getenv("SR_TELLWEATHER") != nullptr;
-        if (tells && missed == 20) for (uint32_t a = 0x680000u; a < 0x3FFFF00u; a += 4u) if (word(a) == 0x5E71F0u) for (uint32_t node = word(a + 0x18u), k = 0; node && k < 3u; node = word(node + 4u), ++k) std::fprintf(stderr, "[weather] at %x: %u in the list, one at %x: %x %x %x %x, kind %x, %.2f %.0f\n", a, word(a + 0x10u), node, word(node), word(node + 4u), word(node + 8u), word(node + 12u), word(word(node + 12u)), real(word(node + 12u) + 0x120u), real(word(node + 12u) + 0x124u));
+        if (tells && missed == 20) for (uint32_t a = 0x680000u; a < 0x7FFFF00u; a += 4u) if (word(a) == 0x5E71F0u) for (uint32_t node = word(a + 0x18u), k = 0; node && k < 3u; node = word(node + 4u), ++k) std::fprintf(stderr, "[weather] at %x: %u in the list, one at %x: %x %x %x %x, kind %x, %.2f %.0f\n", a, word(a + 0x10u), node, word(node), word(node + 4u), word(node + 8u), word(node + 12u), word(word(node + 12u)), real(word(node + 12u) + 0x120u), real(word(node + 12u) + 0x124u));
         if (n || missed == 20) std::fprintf(stderr, n ? "[weather] %u cameras, turned by %x\n" : "[weather] NO CAMERA: no weather can be drawn\n", n, g_turner);
         return n;
     }
 
+    V g_saidEye{}; // tests
     bool camera(uint32_t at, Data::View &out, int which, float dt)
     {
         if (word(at) != 0x5E1F60u)
@@ -588,15 +645,26 @@ namespace
         }
         // The next picture is drawn from a little further on.
         const V moved = now.position - was.position, turned = now.dir - was.dir, leaned = now.up - was.up;
-        const bool jump = length(moved) > 6.0f || length(turned) > 0.2f || length(leaned) > 0.2f;
+        // How far it may go in one picture depends on how long the picture took. (Six metres for the camera and three for a car were fixed numbers: with 30 pictures a second a fast car goes
+        // five or more, its place was then no longer guessed while the camera's still was, and its shade, its paint and the snow around it stood beside it and flickered.)
+        const bool jump = length(moved) > std::max(6.0f, oldSteps() ? 0.0f : 330.0f * dt) || length(turned) > std::max(0.2f, oldSteps() ? 0.0f : 9.0f * dt) || length(leaned) > std::max(0.2f, oldSteps() ? 0.0f : 9.0f * dt);
         const V speed = jump ? V{} : moved * (1.0f / std::max(dt, 1e-3f));
         g.speed[which] = jump ? V{} : g.speed[which] + (speed - g.speed[which]) * 0.25f;
-        const V position = jump ? now.position : now.position + moved, dir = unit(jump ? now.dir : now.dir + turned), up0 = jump ? now.up : now.up + leaned;
+        const bool there = !oldSteps() || jump; // it is seen from exactly where the camera stands now (see lead() in sr_flames.cpp)
+        const V position = there ? now.position : now.position + moved, dir = unit(there ? now.dir : now.dir + turned), up0 = there ? now.up : now.up + leaned;
         const V right = unit(cross(dir, up0)), up = cross(right, dir);
+        if (static const bool tell = std::getenv("SR_GUESS") != nullptr; tell && which == 0) // tests: how far from where it was drawn did we think the picture was seen from
+        {
+            static V said{}, saidDir{}; static float sum = 0.0f, worst = 0.0f, go = 0.0f; static int n = 0, bad = 0;
+            const float off = length(said - now.position); if (off < 30.0f) { sum += off; worst = std::max(worst, off); go += length(moved); ++n; bad += off > 0.5f; }
+            if (n >= 100) { std::fprintf(stderr, "[guess] %d pictures: off by %.2f m, worst %.2f, more than half a metre %d times; it goes %.2f m a picture, %.1f ms\n", n, sum / n, worst, bad, go / n, dt * 1000.0f); sum = worst = go = 0.0f; n = bad = 0; }
+            said = position; saidDir = dir; g_saidEye = position;
+        }
         put(out.position, position, 1.0f);
         put(out.right, right, 0.0f);
         put(out.up, up, 0.0f);
-        put(out.dir, dir, 0.0f);
+        static float gone[2] = {}; if (!jump) gone[which & 1] += length(moved); if (g.race < 1.0f) gone[which & 1] = 0.0f; // how far it has come
+        put(out.dir, dir, gone[which & 1]);
         for (uint32_t i = 0; i < 4u; ++i)
             out.frustum[i] = real(at + 0x110u + i * 4u);
         out.port[0] = real(at + 0x134u);
@@ -618,9 +686,14 @@ namespace
     }
 }
 
+namespace { struct Down { std::atomic<uint32_t> car{0u}; std::atomic<float> hard{0.0f}; } g_down[8]; float landed(uint32_t car) { for (Down &d : g_down) if (d.car.load(std::memory_order_acquire) == car) { const float h = d.hard.load(std::memory_order_relaxed); d.car.store(0u, std::memory_order_release); return h; } return 0.0f; } }
 namespace srweather
 {
     std::mutex g_tagLock; Tag g_tags[8]; int g_tagCount = 0;
+    void lands(uint32_t car, float hard) { for (Down &d : g_down) { uint32_t none = 0u; if (d.car.load(std::memory_order_acquire) == car) return; if (d.car.compare_exchange_strong(none, 1u)) { d.hard.store(hard, std::memory_order_relaxed); d.car.store(car, std::memory_order_release); return; } } }
+float raceClock() { return g.race; }
+    bool lookNow(float (&p)[9]) { uint32_t at[2] = {}; if (!cameras(g_turner, at)) return false; for (uint32_t k = 0; k < 9u; ++k) p[k] = real(at[0] + 0x60u + 16u * (k / 3u) + 4u * (k % 3u)); return true; } // tests: where it stands, where it looks, its up
+    bool eyeNow(float (&p)[3]) { uint32_t at[2] = {}; if (!cameras(g_turner, at)) return false; for (uint32_t k = 0; k < 3u; ++k) p[k] = real(at[0] + 0x60u + 4u * k); return true; } // tests
     int tags(Tag (&all)[8]) { std::lock_guard<std::mutex> hold(g_tagLock); std::copy(std::begin(g_tags), std::end(g_tags), std::begin(all)); return g_tagCount; }
 
     // Rain is a great many small drops, not a hiss: each is a short grain of noise, dull where it falls on asphalt, and the
@@ -737,16 +810,84 @@ namespace srweather
         srcrash::mix(stereo, frames, metalNow * 0.42f);
     }
 
+    std::atomic<float> g_ownStorm{0.0f}; float ownStorm() { return g_ownStorm.load(std::memory_order_relaxed); }
     float wet() { return g_wetness.load(std::memory_order_relaxed); }
     float jolt() { return g_jolt.load(std::memory_order_relaxed); }
 
+    namespace { struct Sent { V eye, car; }; std::vector<Sent> g_sent; std::vector<uint8_t> g_all; V g_lastEye{}, g_lastCar{}; } // tests
+    namespace
+    {
+        std::vector<V> g_eyes; constexpr int kWays = 6; V g_cand[kWays][8]{}; uint32_t g_candCount = 0u; // tests: where could a car have been drawn?
+        void candidates(int from)
+        {
+            const uint32_t race = word(word(0x5ED460u) + 0x30u), cars = word(race + 0x140u), list = word(cars + 0x10u); g_candCount = std::min(word(cars + 0xCu), 8u);
+            for (uint32_t i = 0; i < g_candCount; ++i) { const uint32_t car = word(list + i * 4u), body = word(word(car + 0x7Cu) + 0x754u), root = word(car + 0xACu); g_cand[from][i] = vec(car + 0x88u); g_cand[from + 1][i] = vec(body + 0x98u); g_cand[from + 2][i] = root >= 0x100000u && root < 0x8000000u ? vec(root + 0xA0u) : V{}; }
+        }
+    }
+    void seen(const float (&at)[3]) { if (g_eyes.size() < 20000u) g_eyes.push_back({at[0], at[1], at[2]}); }
+    void drawing()
+    {
+        static const bool tell = std::getenv("SR_GUESS") != nullptr; if (!tell || !g_mem || !g.racing || !g_turner || g_sent.size() > 400u) return;
+        uint32_t at[2] = {}; if (!cameras(g_turner, at)) return;
+        const uint32_t race = word(word(0x5ED460u) + 0x30u), cars = word(race + 0x140u), list = word(cars + 0x10u); if (g_sent.empty()) candidates(3); g_sent.push_back({vec(at[0] + 0x60u), vec(word(list) + 0x88u)});
+        static int n = 0; if (std::getenv("SR_SEEKEYE") && g.race > 9.0f && ++n % 90 == 0 && n < 700) g_all.assign(g_mem, g_mem + 0x8000000u);
+    }
     void picture(const uint8_t *ram)
     {
+        if (static const bool who = std::getenv("SR_WHOWRITES") != nullptr; who && ram && g_turner && g.race > 9.0f) // tests
+            if (static bool set = false; !set) { uint32_t at[2] = {}; if (cameras(g_turner, at)) { set = true; std::fprintf(stderr, "[wrote] the camera is %x\n", at[0]); srWhoWrites(ram + ((at[0] + 0x60u) & 0x7FFFFFCu)); } }
+        if (static const bool tell = std::getenv("SR_GUESS") != nullptr; tell && ram && !g_sent.empty())
+        {
+            srvif::sync("test"); // all of it is drawn
+            {
+                uint32_t at[2] = {}; static int n = 0, near8[3] = {}, none = 0; static float sum[3] = {};
+                if (cameras(g_turner, at))
+                {
+                    const V next = vec(at[0] + 0x60u), from[3] = {g_sent[0].eye, g_saidEye, next};
+                    // the place most of it is seen from
+                    V best{}; int most = 0; for (size_t i = 0; i < g_eyes.size(); i += 1 + g_eyes.size() / 60) { if (length(g_eyes[i] - next) > 25.0f) continue; int same = 0; for (const V &e : g_eyes) same += length(e - g_eyes[i]) < 0.03f; if (same > most) most = same, best = g_eyes[i]; }
+                    if (most > 5) { for (int k = 0; k < 3; ++k) sum[k] += length(best - from[k]); ++n; } else ++none;
+                    if (n + none >= 100) { std::fprintf(stderr, "[guess] %d pictures (%d without): %zu things drawn, %d of them seen from one place; that is %.3f m from the camera in the memory, %.3f from our guess, %.3f from the next camera\n", n, none, g_eyes.size(), most, sum[0] / std::max(n, 1), sum[1] / std::max(n, 1), sum[2] / std::max(n, 1)); n = none = 0; sum[0] = sum[1] = sum[2] = 0.0f; }
+                }
+                if (static int shown = 0; cameras(g_turner, at) && g.race > 8.0f && length(g_sent[0].eye - vec(at[0] + 0x60u)) > 1.0f && ++shown % 40 == 0 && shown < 500)
+                {
+                    const V next = vec(at[0] + 0x60u), from[3] = {g_sent[0].eye, next, g_saidEye}; int many[3] = {}, first[3] = {-1, -1, -1}, last[3] = {-1, -1, -1};
+                    for (size_t i = 0; i < g_eyes.size(); ++i) for (int k = 0; k < 3; ++k) if (length(g_eyes[i] - from[k]) < 0.06f) { ++many[k]; if (first[k] < 0) first[k] = int(i); last[k] = int(i); }
+                    std::fprintf(stderr, "[guess] of %zu: camera in the memory %d (%d to %d), next %d (%d to %d), guess %d (%d to %d); the step is %.2f m\n", g_eyes.size(), many[0], first[0], last[0], many[1], first[1], last[1], many[2], first[2], last[2], length(next - from[0]));
+                }
+                if (static int times = 0; cameras(g_turner, at) && g.race > 8.0f && ++times % 50 == 0 && times < 700)
+                {
+                    const char *const names[kWays] = {"place before", "body before", "node before", "place at sending", "body at sending", "node at sending"};
+                    for (int w = 0; w < kWays; ++w)
+                    {
+                        int good[8] = {}; for (const V &e : g_eyes) { const float l = length(e); if (l < 2.0f || l > 60.0f) continue; for (uint32_t i = 0; i < g_candCount; ++i) good[i] += std::fabs(l - length(g_sent[0].eye - g_cand[w][i])) < 0.012f; }
+                        std::fprintf(stderr, "[cars] %-16s things that fit, car by car: %d %d %d %d %d %d %d %d; own car %.2f m from the camera\n", names[w], good[0], good[1], good[2], good[3], good[4], good[5], good[6], good[7], length(g_sent[0].eye - g_cand[w][0]));
+                    }
+                }
+                g_eyes.clear(); candidates(0);
+            }
+            uint32_t at[2] = {}; static int n = 0, firstEye = 0, firstCar = 0, many = 0, late = 0;
+            if (g_mem && g_turner && cameras(g_turner, at))
+            {
+                const uint32_t race = word(word(0x5ED460u) + 0x30u), cars = word(race + 0x140u), list = word(cars + 0x10u); const V eye = vec(at[0] + 0x60u), car = vec(word(list) + 0x88u); int e = 0, c = 0;
+                for (size_t i = 0; i < g_sent.size(); ++i) { if (length(g_sent[i].eye - eye) > 1e-4f) e = int(i) + 1; if (length(g_sent[i].car - car) > 1e-4f) c = int(i) + 1; }
+                firstEye += e; firstCar += c; many += int(g_sent.size()); late = std::max(late, e); if (++n == 100) { std::fprintf(stderr, "[guess] sent %.1f pieces a picture; the camera stood from piece %.1f on (at most %d), the car from %.1f on\n", many / 100.0, firstEye / 100.0, late, firstCar / 100.0); n = firstEye = firstCar = many = late = 0; }
+            }
+            if (!g_all.empty() && cameras(g_turner, at))
+            {
+                const uint32_t race = word(word(0x5ED460u) + 0x30u), cars = word(race + 0x140u), list = word(cars + 0x10u); const V eye = vec(at[0] + 0x60u), car = vec(word(list) + 0x88u);
+                std::fprintf(stderr, "[seek] when it was sent the camera stood %.3f m from the one before and %.3f from the next (%.3f between them); the car %.3f and %.3f\n", length(g_sent[0].eye - g_lastEye), length(g_sent[0].eye - eye), length(eye - g_lastEye), length(g_sent[0].car - g_lastCar), length(g_sent[0].car - car));
+                int found = 0; for (size_t a = 0x100000u; a + 12u <= g_all.size() && found < 24; a += 4u) { V q; std::memcpy(&q, g_all.data() + a, 12u); uint32_t u[3]; std::memcpy(u, &q, 12u); if ((u[0] & 0x7F800000u) == 0x7F800000u || (u[1] & 0x7F800000u) == 0x7F800000u || (u[2] & 0x7F800000u) == 0x7F800000u) continue; const bool e = std::fabs(q.x - eye.x) < 0.004f && std::fabs(q.y - eye.y) < 0.004f && std::fabs(q.z - eye.z) < 0.004f, c = std::fabs(q.x - car.x) < 0.004f && std::fabs(q.y - car.y) < 0.004f && std::fabs(q.z - car.z) < 0.004f; if (e || c) { ++found; std::fprintf(stderr, "[seek]   %s at %zx (camera %x, car %x)\n", e ? "the next camera" : "the next car", a, at[0], word(list)); } }
+                g_all.clear();
+            }
+            if (cameras(g_turner, at)) { const uint32_t race = word(word(0x5ED460u) + 0x30u), cars = word(race + 0x140u), list = word(cars + 0x10u); g_lastEye = vec(at[0] + 0x60u); g_lastCar = vec(word(list) + 0x88u); }
+            g_sent.clear();
+        }
         g_mem = ram;
         const auto now = Clock::now();
         const float dt = std::clamp(std::chrono::duration<float>(now - g.last).count(), 0.0f, 0.1f);
         g.last = now;
-        std::string mode = srfall::without(srfall::Weather) ? "nunca" : srlobby::weather(srcfg::get().rain);
+        std::string mode = srfall::without(srfall::Weather) ? "nunca" : srlobby::weather(spaceAt(srmods::track()) ? srcfg::get().spaceAir : srcfg::get().rain);
         if (static const char *const tour = std::getenv("SR_TOUR"); tour && ram && srRacing()) // tests: "9:sol,nublado,..." one weather after the other in one race
         {
             const float each = std::max(1.0f, static_cast<float>(std::atof(tour))); std::vector<std::string> all(1);
@@ -779,12 +920,14 @@ namespace srweather
             else if (dry)
                 g.plan.begins = g.plan.ends = 1e9f, g.plan.haze = mode == "nublado" ? 0.92f : 0.0f;
             g.left = g.left || rains || dry;
+            if (spaceAt(srmods::track()) && mode != "auto")
+                g.plan.air = g.plan.airThen = mode == "limpo" ? 0 : mode == "poeira" ? 1 : mode == "solar" ? 2 : 3, g.plan.turns = 1e9f, g.plan.begins = 1000000.0f, g.plan.ends = 1000001.0f, g.plan.haze = 0.0f;
         }
         g.mode = mode;
         g.racing = racing;
         g_races.store(racing && !srlobby::finished(), std::memory_order_relaxed);
         g_wetness.store(wanted ? std::max(g.wet, 0.75f * g.lies) : 0.0f, std::memory_order_relaxed);
-        if (racing) { uint32_t seen8[2] = {}; const uint32_t people8 = cameras(seen8); if (people8) { const V eye8 = vec(seen8[0] + 0x60u); const float at8[3] = {eye8.x, eye8.y, eye8.z}; srflames::inside(const_cast<uint8_t *>(ram), at8, people8 == 1u); } }
+        if (racing) { uint32_t seen8[2] = {}; const uint32_t people8 = cameras(seen8); if (people8) { float at8[2][3] = {}, to8[2][3] = {}; for (uint32_t k = 0; k < people8 && k < 2u; ++k) { const V e = vec(seen8[k] + 0x60u), w = unit(vec(seen8[k] + 0x70u)); at8[k][0] = e.x; at8[k][1] = e.y; at8[k][2] = e.z; to8[k][0] = w.x; to8[k][1] = w.y; to8[k][2] = w.z; } srflames::inside(const_cast<uint8_t *>(ram), at8, to8, people8); } }
         if (!wanted)
         {
             if (racing)
@@ -801,9 +944,9 @@ namespace srweather
             sent = false;
             return;
         }
-        const uint32_t race = word(word(0x5ED460u) + 0x30u), cars = word(race + 0x140u), count = std::min(word(cars + 0xCu), 8u), list = word(cars + 0x10u);
+        const uint32_t race = word(word(0x5ED460u) + 0x30u), cars = word(race + 0x140u), count = std::min(word(cars + 0xCu), uint32_t(kCars)), list = word(cars + 0x10u);
         Data d = {};
-        V above[8] = {};
+        V above[kCars] = {};
         bool moving = false;
         bool shows = false; // smoke, lamps or sparks that need the drawing also in a dry race
         float quick = 0.0f; // the fastest of the players
@@ -824,7 +967,7 @@ namespace srweather
                 if (g.rubs[i] > 0.0f)
                 {
                     const uint32_t car = word(list + i * 4u);
-                    near = std::max(near, g.rubs[i] * ((g_mem[(car + 0x4B0u) & 0x3FFFFFFu] & 0x40u) ? 1.0f : 0.7f * std::clamp(1.0f - length(vec(car + 0x88u) - g.before[0].position) / 35.0f, 0.0f, 1.0f)));
+                    near = std::max(near, g.rubs[i] * ((g_mem[(car + 0x4B0u) & 0x7FFFFFFu] & 0x40u) ? 1.0f : 0.7f * std::clamp(1.0f - length(vec(car + 0x88u) - g.before[0].position) / 35.0f, 0.0f, 1.0f)));
                 }
             g_scrape.store(near, std::memory_order_relaxed);
         }
@@ -833,10 +976,10 @@ namespace srweather
             const V now = vec(g_gameSparks.from + 0xA0u);
             if (length(now - g_gameSparks.was) > 0.002f)
             {
-                uint32_t which = 8u; float best = 4.5f;
+                uint32_t which = kCars; float best = 4.5f;
                 for (uint32_t i = 0; i < count; ++i)
                     if (const float far = length(vec(word(list + i * 4u) + 0x88u) - now); far < best) best = far, which = i;
-                if (which < 8u)
+                if (which < uint32_t(kCars))
                 {
                     const float fast = length(vec(word(list + which * 4u) + 0x60u));
                     g.rubs[which] = std::max(g.rubs[which], std::clamp(fast / 45.0f, 0.15f, 1.0f)); g.rubsFrom[which] = now - vec(word(list + which * 4u) + 0x88u);
@@ -851,16 +994,24 @@ namespace srweather
             moving = moving || length(at - g.cars[i]) > 1e-4f;
             if (length(going) > 4.0f && length(at - g.cars[i]) > 0.01f)
                 g.left = true;
-            const V moved = at - g.cars[i], step = length(moved) < 3.0f ? moved : V{}; // the same guess as for the camera, so that both agree
+            const V moved = at - g.cars[i]; const float most = oldSteps() ? 0.0f : std::max(length(going), length(g.was[i])) * dt * 1.7f + 1.0f;
+            V step = length(moved) < std::max(3.0f, most) ? moved : V{};
+            if (!oldSteps()) // the place the game keeps for it is one step behind where it is drawn: the drawn one is in its node, or in its body when it has none
+            {
+                float now3[3]; V drawnAt = at + step;
+                if (srflames::place(car, now3)) drawnAt = V{now3[0], now3[1], now3[2]};
+                else if (const uint32_t body = word(word(car + 0x7Cu) + 0x754u); body >= 0x100000u && body < 0x8000000u) drawnAt = vec(body + 0x98u);
+                if (const float far = length(drawnAt - at); far < std::max(3.0f, most)) step = drawnAt - at;
+            }
             above[i] = at + step + up * 1.7f;
             // A blow: it goes another way all at once. The water on it does not.
             const V push = going - g.was[i];
             const V old = g.was[i];
             g.was[i] = going;
-            float blow = length(moved) < 6.0f && g.left && !stands() ? length(push) : 0.0f;
+            float blow = length(moved) < std::max(6.0f, most) && g.left && !stands() ? length(push) : 0.0f;
             V to = push;
             static const char *fake = std::getenv("SR_HITS"); // tests: a blow for the first car every so many seconds, left and right in turns
-            if (fake && (g_mem[(car + 0x4B0u) & 0x3FFFFFFu] & 0x40u) && g.time - g.hitLast[i] > static_cast<float>(std::atof(fake)))
+            if (fake && (g_mem[(car + 0x4B0u) & 0x7FFFFFFu] & 0x40u) && g.time - g.hitLast[i] > static_cast<float>(std::atof(fake)))
             {
                 static bool turn = false;
                 turn = !turn;
@@ -876,6 +1027,14 @@ namespace srweather
                 if (!beside)
                     blow = 0.0f;
             }
+            // In the air over a hole its speed changes all the time, and the slower the computer the more of it from one picture to the next: that threw sparks and thumped as at a wall where there was nothing.
+            static const bool oldBlows = std::getenv("SR_OLDBLOWS") != nullptr, tellBlows = std::getenv("SR_TELLBLOWS") != nullptr; // tests
+            bool flew = false; const float seemed = blow;
+            // Nor is a bend a blow: with few pictures a second the speed turns a long way from one to the next (5 to 6 g in the fast curves of the space tracks).
+            if (!fake && !oldBlows) blow = std::max(0.0f, blow - 62.0f * std::max(0.0f, dt - 1.0f / 60.0f));
+            if (float by[3]; !fake && !sronline::theirs(car) && srjumps::struck(car, by)) { flew = true; if (!oldBlows) to = V{by[0], by[1], by[2]}, blow = length(to); }
+            if (tellBlows && !sronline::theirs(car) && (blow > 2.6f || seemed > 2.6f) && std::fabs(dot(unit(to), up)) < 0.80f)
+                std::fprintf(stderr, "[blow] %.2f car %u%s%s: %.1f m/s, seemed %.1f, %.0f ms, at %.0f m/s\n", g.time, i, (g_mem[(car + 0x4B0u) & 0x7FFFFFFu] & 0x40u) ? " (own)" : "", flew ? " in the air" : "", blow, seemed, dt * 1000.0f, length(going));
             // A car of somebody else follows what it is told, in small jerks. Who drives it says when something struck it.
             if (sronline::theirs(car))
             {
@@ -898,7 +1057,7 @@ namespace srweather
                 put(g.hitGo[i], old, hard);
                 put(g.hitWay[i], from, std::min(1.0f, std::max(0.0f, (blow - 2.8f) / 12.0f))); // sparks
                 g.hitLast[i] = g.time;
-                const bool own = (g_mem[(car + 0x4B0u) & 0x3FFFFFFu] & 0x40u) != 0u;
+                const bool own = (g_mem[(car + 0x4B0u) & 0x7FFFFFFu] & 0x40u) != 0u;
                 if (own && g.wet > 0.05f && g.snow < 0.5f)
                     g.lens = std::max(g.lens, hard);
                 const float gone = length(at - g.before[0].position), heard = hard * (own ? 1.0f : std::clamp(1.0f - gone / 60.0f, 0.0f, 1.0f));
@@ -910,6 +1069,19 @@ namespace srweather
                 static const bool told = std::getenv("SR_RAINTIME") != nullptr || fake;
                 if (told)
                     std::fprintf(stderr, "[weather] blow %.1f m/s on car %u, water %.2f\n", blow, i, hard);
+            }
+            if (const float down = landed(car); down > 0.0f && g.time - g.struckLast[i] > 0.25f) // it comes down after a flight: dust and sparks under it, a thump, a jolt
+            {
+                const bool own = (g_mem[(car + 0x4B0u) & 0x7FFFFFFu] & 0x40u) != 0u;
+                if (amount > 0) for (int k = 0; k < 2; ++k)
+                {
+                    const V beside = unit(cross(up, going + V{0.0f, 0.0f, 0.01f})); State::Struck &s = g.struck[g.struckNext]; g.struckNext = (g.struckNext + 1) % 12;
+                    s.at = at - up * 0.48f + beside * (k ? 0.85f : -0.85f); s.go = going; s.from = unit(up * -1.0f + beside * (k ? -0.8f : 0.8f)); s.when = g.time; s.hard = down; s.tag = static_cast<float>(i + 16u * static_cast<uint32_t>(++g.struckNumber & 1023));
+                }
+                g.struckLast[i] = g.time; g.struckHard[i] = down;
+                const float gone = length(at - g.before[0].position), heard = down * 0.55f * (own ? 1.0f : 0.8f * std::clamp(1.0f - gone / 45.0f, 0.0f, 1.0f));
+                if (heard > 0.05f) { g_crash.store(heard, std::memory_order_relaxed); g_crashes.fetch_add(1u, std::memory_order_release); }
+                if (own && amount > 60) g_jolt.store(std::max(g_jolt.load(std::memory_order_relaxed), down * 0.8f), std::memory_order_relaxed);
             }
             if (amount > 0 && blow > 2.6f && blow < 90.0f)
             {
@@ -925,7 +1097,7 @@ namespace srweather
                         s.at = at + step + from * (2.1f - 1.2f * a - 1.7f * b * (1.0f - a)); s.go = old * 0.35f + going * 0.65f; s.from = from;
                         s.when = g.time; s.hard = hard; s.tag = static_cast<float>(i + 16u * static_cast<uint32_t>(++g.struckNumber & 1023));
                         g.struckLast[i] = g.time; g.struckHard[i] = hard;
-                        const bool own = (g_mem[(car + 0x4B0u) & 0x3FFFFFFu] & 0x40u) != 0u;
+                        const bool own = (g_mem[(car + 0x4B0u) & 0x7FFFFFFu] & 0x40u) != 0u;
                         const float gone = length(at - g.before[0].position), heard = hard * (own ? 1.0f : 0.8f * std::clamp(1.0f - gone / 45.0f, 0.0f, 1.0f));
                         if (heard > 0.05f)
                         {
@@ -938,7 +1110,7 @@ namespace srweather
                 }
             }
             static const bool scrapes = std::getenv("SR_GRINDLOG") != nullptr;
-            if (scrapes && (g_mem[(car + 0x4B0u) & 0x3FFFFFFu] & 0x40u) && dt > 0.0f)
+            if (scrapes && (g_mem[(car + 0x4B0u) & 0x7FFFFFFu] & 0x40u) && dt > 0.0f)
             {
                 const V side = unit(cross(up, going + V{0.0f, 0.0f, 0.01f}));
                 const V p1 = vec(g_gameSparks.from + 0xA0u) - at, p2 = vec(g_gameHits.from + 0xA0u) - at;
@@ -978,16 +1150,35 @@ namespace srweather
             V forward = front - back; // the wheels of the far cars are not moved by the game
             if (length((front + back) * 0.5f - at) > 2.0f || length(forward) < 0.5f)
                 forward = fast > 1.0f ? going : V{0.0f, 0.0f, 1.0f};
+            // The places of its wheels are now and then those of two different moments: its smoke and its lamps then pointed to the side for one picture, a pale band
+            // across the whole track; and while it stands they point to the back. The body of the car in the game's physics always knows which way it looks.
+            if (const uint32_t phys = word(car + 0x7Cu); phys >= 0x100000u && phys < 0x8000000u)
+                if (const uint32_t body = word(phys + 0x754u); body >= 0x100000u && body < 0x8000000u)
+                    if (const V looks = V{real(body + 0xB0u), real(body + 0xC0u), real(body + 0xD0u)} * -1.0f; std::fabs(length(looks) - 1.0f) < 0.02f)
+                    {
+                        static const bool tell = std::getenv("SR_TELLWHEELS") != nullptr, old = std::getenv("SR_OLDWHEELS") != nullptr; // tests
+                        static int told = 0; if (const float same = dot(unit(forward), looks); tell && same < 0.94f && told < 200) ++told, std::fprintf(stderr, "[wheels] %.2f car %u: the wheels say %.0f degrees off, %.1f m/s\n", g.time, i, std::acos(std::clamp(same, -1.0f, 1.0f)) * 57.3f, fast);
+                        if (!old) forward = looks;
+                    }
+            if (static const bool tell = std::getenv("SR_TELLBODY") != nullptr; tell) // tests: the same from the body of the car
+                if (static int n = 0; ++n % 7 == 0 && n < 42000)
+                    if (const uint32_t phys = word(car + 0x7Cu), body = word(phys + 0x754u); body)
+                    {
+                        const V a = vec(body + 0xA8u), b = vec(body + 0xB8u), c = vec(body + 0xC8u), w = unit(forward), l = vec(phys + 0x190u);
+                        const auto in = [&](V v) { return V{a.x * v.x + b.x * v.y + c.x * v.z, a.y * v.x + b.y * v.y + c.y * v.z, a.z * v.x + b.z * v.y + c.z * v.z}; };
+                        const V wi = in(w), li = in(l), ui = in(up);
+                        std::fprintf(stderr, "[body] %.2f car %u fast %.1f wheels %.2f %.2f %.2f looks %.2f %.2f %.2f up %.2f %.2f %.2f\n", g.time, i, fast, wi.x, wi.y, wi.z, li.x, li.y, li.z, ui.x, ui.y, ui.z);
+                    }
             forward = forward - up * dot(forward, up);
             float shown[3];
             const bool known = srflames::place(car, shown); // drawn a step ahead of the place the game keeps for it
-            put(d.car[i].position, known ? V{shown[0], shown[1], shown[2]} : at + step * 2.0f, fast);
-            if (g_mem[(car + 0x4B0u) & 0x3FFFFFFu] & 0x40u)
+            put(d.car[i].position, known ? V{shown[0], shown[1], shown[2]} : at + step * (oldSteps() ? 2.0f : 1.0f), fast);
+            if (g_mem[(car + 0x4B0u) & 0x7FFFFFFu] & 0x40u)
                 quick = std::max(quick, fast);
             g.slid[i] = std::fmod(g.slid[i] + (stands() ? 0.0f : dt) * (0.015f + 2.4f * std::pow(std::min(fast / 60.0f, 1.4f), 1.5f)), 520.0f);
             {
                 // Drops gather while it stands or creeps, a few each second; at speed the wind drives them off to the back, the large ones first.
-                const float drizzle = g.rain * (1.0f - g.snow), falling = drizzle * ((g_mem[(car + 0x4B0u) & 0x3FFFFFFu] & 0x40u) ? 1.0f - g.under : 1.0f), calm = std::clamp(1.0f - (fast - 2.0f) / 14.0f, 0.0f, 1.0f), wind8 = std::clamp((fast - 9.0f) / 45.0f, 0.0f, 1.6f);
+                const float drizzle = g.rain * (1.0f - g.snow), falling = drizzle * ((g_mem[(car + 0x4B0u) & 0x7FFFFFFu] & 0x40u) ? 1.0f - g.under : 1.0f), calm = std::clamp(1.0f - (fast - 2.0f) / 14.0f, 0.0f, 1.0f), wind8 = std::clamp((fast - 9.0f) / 45.0f, 0.0f, 1.6f);
                 float &much = g.soaks[i];
                 if (length(moved) > 6.0f) much = 0.16f * g.wet;
                 if (!stands())
@@ -1003,7 +1194,7 @@ namespace srweather
                 }
                 put(d.water[i], {std::clamp(much, 0.0f, 1.0f), g.runsDown[i], g.runsOver[i]}, 0.0f);
             }
-            put(d.car[i].forward, unit(forward), (g_mem[(car + 0x4B0u) & 0x3FFFFFFu] & 0x40u) ? 1.0f + g.slid[i] : -1.0f - g.slid[i]);
+            put(d.car[i].forward, unit(forward), (g_mem[(car + 0x4B0u) & 0x7FFFFFFu] & 0x40u) ? 1.0f + g.slid[i] : -1.0f - g.slid[i]);
             put(d.extra[i], {srphysics::smoke(car), srphysics::brakes(car), 0.0f}, 0.0f);
             shows = shows || d.extra[i][0] > 0.02f || d.extra[i][1] > 0.02f ;
             put(d.car[i].up, up, std::clamp((fast - 12.0f) / 45.0f, 0.0f, 1.0f) * std::max(g.wet * std::min(1.0f, 0.35f + g.pools), 0.85f * g.lies));
@@ -1011,7 +1202,7 @@ namespace srweather
         static const bool behind = std::getenv("SR_BEHIND") != nullptr; // tests: a car drives close behind mine, for its lamps
         if (behind)
             for (uint32_t i = 0; i < count; ++i)
-                if (g_mem[(word(list + i * 4u) + 0x4B0u) & 0x3FFFFFFu] & 0x40u)
+                if (g_mem[(word(list + i * 4u) + 0x4B0u) & 0x7FFFFFFu] & 0x40u)
                 {
                     auto &o = d.car[i ? 0u : 1u]; const auto &m = d.car[i]; o = m;
                     for (int c = 0; c < 3; ++c) o.position[c] = m.position[c] - 9.0f * m.forward[c];
@@ -1073,13 +1264,13 @@ namespace srweather
         bool burning = false;
         for (const float age : g.blastAge)
             burning = burning || age >= 0.0f;
-        uint32_t addresses[8] = {};
+        uint32_t addresses[kCars] = {};
         for (uint32_t i = 0; i < count; ++i)
             addresses[i] = word(list + i * 4u);
         {
             Tag now[8]; int n = 0; const Data::View &e = d.view[0];
             const auto along = [](const V &v, const float *w) { return v.x * w[0] + v.y * w[1] + v.z * w[2]; };
-            for (uint32_t i = 0; i < count && views == 1u; ++i)
+            for (uint32_t i = 0; i < count && views == 1u && n < 8; ++i)
             {
                 const V from = above[i] - V{e.position[0], e.position[1], e.position[2]}; const float deep = along(from, e.dir);
                 if (deep < 2.0f) continue;
@@ -1119,9 +1310,36 @@ namespace srweather
         std::memcpy(d.more, more, sizeof(more));
         std::memcpy(d.cloud, cloud, sizeof(cloud));
         d.track[1] = g.snow; d.track[2] = g.lies; d.track[3] = g.heaps;
-        if ((g.snow > 0.5f || g.lies > 0.01f) && g_road.empty() && (g.sought -= dt) <= 0.0f)
+        const bool out = spaceAt(srmods::track()) != 0;
+        if ((g.snow > 0.5f || g.lies > 0.01f || out) && g_road.empty() && (g.sought -= dt) <= 0.0f)
+        {
             findRoad(), g.sought = 2.0f;
-        if (g.lies > 0.01f && !g_road.empty())
+            if (out && !g_road.empty())
+            {
+                std::vector<srspace::Pair> way; way.reserve(g_road.size());
+                for (const Pair &p : g_road) way.push_back({{p.left.x, p.left.y, p.left.z}, {p.right.x, p.right.y, p.right.z}, p.air || !p.on});
+                srspace::road(std::move(way));
+            }
+        }
+        srspace::clock(g.race);
+        if (out && !g_road.empty())
+        {
+            // On the tracks out there the shader asks what is road and what is ground, as far as the road shines: what lies before each camera, and a little behind.
+            uint32_t n = 0; const size_t all = g_road.size(), room = std::min<size_t>(32u / std::max(views, 1u), all);
+            for (uint32_t v = 0; v < views; ++v)
+            {
+                const V eye{d.view[v].position[0], d.view[v].position[1], d.view[v].position[2]}, look{d.view[v].dir[0], d.view[v].dir[1], d.view[v].dir[2]};
+                const auto middle = [&](size_t k) { return (g_road[k].left + g_road[k].right) * 0.5f; };
+                size_t best = 0; float near = 1e18f;
+                for (size_t k = 0; k < all; ++k) { const V to = middle(k) - eye; const float far = dot(to, to); if (far < near) near = far, best = k; }
+                const bool ahead = dot(middle((best + 1) % all) - middle(best), look) >= 0.0f;
+                size_t k = (best + all - std::min(ahead ? size_t(3) : room - 4, all - 1)) % all;
+                for (size_t i = 0; i < room; ++i, k = (k + 1) % all, ++n) put(d.road[n * 2u], g_road[k].left, g_road[k].at), put(d.road[n * 2u + 1u], g_road[k].right, g_road[k].on ? 1.0f : 0.0f);
+                if (n) d.road[n * 2u - 1u][3] = 0.0f;
+            }
+            d.roads[0] = n; d.roads[1] = 1000u;
+        }
+        else if (g.lies > 0.01f && !g_road.empty())
         {
             // What is near each camera, in its order along the track.
             uint32_t n = 0; const uint32_t room = 32u / std::max(views, 1u);
@@ -1173,6 +1391,23 @@ namespace srweather
         const float wind[4] = {std::cos(g.windTurn) * g.blows, 0.0f, std::sin(g.windTurn) * g.blows, 1.0f / 62.0f};
         std::memcpy(d.wind, wind, sizeof(wind));
         put(d.sun, g.plan.sun, g.blue);
+        d.space[0] = float(spaceAt(srmods::track())), d.space[1] = d.space[2] = d.space[3] = 0.0f; g_ownStorm.store(d.space[0] > 0.5f ? g.air[3] : 0.0f, std::memory_order_relaxed);
+        { static float told = -1.0f; static double at = 0.0; if (d.space[0] != told || g.time > at) { told = d.space[0]; at = g.time + 20.0; if (std::getenv("SR_SPACELOG")) std::fprintf(stderr, "[weather] place %.0f track %d sun %.2f %.2f %.2f blue %.2f air %.2f %.2f %.2f %.2f\n", d.space[0], srmods::track(), d.sun[0], d.sun[1], d.sun[2], d.sun[3], g.air[0], g.air[1], g.air[2], g.air[3]); } }
+        if (d.space[0] > 0.5f)
+        {
+            const auto &o = srcfg::get();
+            d.space[1] = g.air[3], d.space[2] = g.air[2], d.space[3] = o.starDust ? std::max({g.air[1], 0.35f * g.air[2], (d.space[0] < 1.5f ? 0.95f : d.space[0] > 3.5f ? 0.80f : 0.35f) * g.air[3]}) : 0.0f; // sand, and the gas by the hole, come in whole walls
+        }
+        {
+            srspace::Rock all[24]; const Data::View &e = d.view[0];
+            const int n = srspace::rocks({e.position[0], e.position[1], e.position[2]}, {e.dir[0], e.dir[1], e.dir[2]}, all, 24);
+            for (int i = 0; i < n; ++i)
+            {
+                const srspace::Rock &r = all[i]; const auto to = [](float *o, srspace::P p, float w) { o[0] = p.x, o[1] = p.y, o[2] = p.z, o[3] = w; };
+                to(d.stone[i], r.at, r.size); to(d.stoneTo[i], r.to, r.age); to(d.stoneWay[i], r.from, r.seed); to(d.stoneUp[i], r.up, r.lands ? 1.0f : 0.0f);
+            }
+            d.stones[0] = float(n); d.stones[1] = srspace::pulled(); d.stones[2] = srspace::floating() ? 1.0f : 0.0f; d.stones[3] = d.space[0] < 0.5f ? 0.0f : (srcfg::get().dustCloud ? 0.9f * (1.0f - g.air[0]) : 0.0f) - (srcfg::get().sunFlash ? 0.0f : 2.0f);
+        }
         d.night[0] = g.night;
         d.night[1] = std::min(1.0f, std::max(g.night * 1.6f, g.fog * 0.28f));
         d.night[2] = g.fog;
@@ -1189,7 +1424,7 @@ namespace srweather
             int who = -1; float least = 1e9f;
             for (uint32_t i = 0; i < count; ++i)
             {
-                const float far = length(V{d.car[i].position[0], d.car[i].position[1], d.car[i].position[2]} - eye) - ((g_mem[(word(list + i * 4u) + 0x4B0u) & 0x3FFFFFFu] & 0x40u) ? 1000.0f : 0.0f);
+                const float far = length(V{d.car[i].position[0], d.car[i].position[1], d.car[i].position[2]} - eye) - ((g_mem[(word(list + i * 4u) + 0x4B0u) & 0x7FFFFFFu] & 0x40u) ? 1000.0f : 0.0f);
                 if (far < least) least = far, who = static_cast<int>(i);
             }
             d.rift[v][2] = d.rift[v][1] = d.knock[v][0] = 99.0f;
@@ -1231,7 +1466,7 @@ namespace srweather
                 for (uint32_t i = 0; i < count; ++i) // the wheels of those ahead
                 {
                     const V to = V{d.car[i].position[0], d.car[i].position[1], d.car[i].position[2]} - eye; const float ahead = dot(to, look), beside = length(to - look * ahead);
-                    const bool own = g_mem[(word(list + i * 4u) + 0x4B0u) & 0x3FFFFFFu] & 0x40u;
+                    const bool own = g_mem[(word(list + i * 4u) + 0x4B0u) & 0x7FFFFFFu] & 0x40u;
                     if (!own && ahead > 2.0f && ahead < 26.0f && beside < 5.0f) a.spray = std::max(a.spray, std::min(1.0f, d.car[i].up[3]) * (1.0f - ahead / 26.0f) * (1.0f - beside / 5.0f));
                 }
                 a.splash = std::min(1.0f, g.lens);
@@ -1256,7 +1491,7 @@ namespace srweather
 // The game calls this as it blows a car up (0x4CA2A0): what it draws and the sound come from the object at "it".
 int srExploded(const uint8_t *rdram, uint32_t it)
 {
-    const auto word = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x3FFFFFCu), 4); return v; };
+    const auto word = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x7FFFFFCu), 4); return v; };
     const auto real = [&](uint32_t a) { float v; const uint32_t w = word(a); std::memcpy(&v, &w, 4); return v; };
     const uint32_t car = word(it + 0xCu);
     static const bool told = std::getenv("SR_RAINTIME") != nullptr;

@@ -160,7 +160,7 @@ bool readDds(std::vector<uint8_t> &file, SrTextureImage &out)
     const auto word = [&](size_t at) { return r32(file.data() + at); };
     uint32_t height = word(12), width = word(16), levels = std::max(1u, (word(8) & 0x20000u) ? word(28) : 1u);
     const uint32_t flags = word(80), fourcc = word(84), bpp = word(88);
-    size_t at = 128, block = 0;
+    size_t at = 128, block = 0, dot = 4;
     if (width == 0 || height == 0 || width > 16384 || height > 16384 || levels > 15)
         return false;
     if (flags & 4u)
@@ -175,6 +175,7 @@ bool readDds(std::vector<uint8_t> &file, SrTextureImage &out)
             else if (dxgi == 71 || dxgi == 72) { out.format = VK_FORMAT_BC1_RGBA_UNORM_BLOCK; block = 8; }
             else if (dxgi == 74 || dxgi == 75) { out.format = VK_FORMAT_BC2_UNORM_BLOCK; block = 16; }
             else if (dxgi == 77 || dxgi == 78) { out.format = VK_FORMAT_BC3_UNORM_BLOCK; block = 16; }
+            else if (dxgi == 56) { out.format = VK_FORMAT_R16_UNORM; dot = 2; }
             else if (dxgi == 28 || dxgi == 29) out.format = VK_FORMAT_R8G8B8A8_UNORM;
             else if (dxgi == 87 || dxgi == 91) out.format = VK_FORMAT_B8G8R8A8_UNORM;
             else return false;
@@ -192,7 +193,7 @@ bool readDds(std::vector<uint8_t> &file, SrTextureImage &out)
     for (uint32_t level = 0; level < levels; ++level)
     {
         const uint32_t w = std::max(1u, width >> level), h = std::max(1u, height >> level);
-        const size_t bytes = block ? size_t((w + 3) / 4) * ((h + 3) / 4) * block : size_t(w) * h * 4;
+        const size_t bytes = block ? size_t((w + 3) / 4) * ((h + 3) / 4) * block : size_t(w) * h * dot;
         if (at + bytes > file.size())
             break;
         out.levels.push_back({w, h, at, bytes});
@@ -716,7 +717,25 @@ void SrTextures::addFolder(const std::wstring &given)
         if (!dds && _wcsicmp(ext.c_str(), L".png") != 0)
             continue;
         SrTextureName name;
-        if (!readName(it->path().stem().wstring(), name))
+        const std::wstring stem = it->path().stem().wstring();
+        if (dds && stem.size() == 7 && stem.compare(0, 6, L"sombra") == 0 && stem[6] >= L'1' && stem[6] <= L'4')
+        {
+            Entry &shadow = m_shadows[stem[6] - L'0'];
+            if (shadow.path.empty())
+                shadow.path = it->path().wstring();
+            continue;
+        }
+        if (const size_t wave = stem.find(L'~'); wave != std::wstring::npos && wave + 2 == stem.size() && stem[wave + 1] >= L'1' && stem[wave + 1] <= L'9' && readName(stem.substr(0, wave), name))
+        {
+            Living &living = m_living[name]; // one of the pictures of something that moves
+            const size_t number = size_t(stem[wave + 1] - L'1');
+            while (living.more.size() <= number)
+                living.more.emplace_back();
+            if (living.more[number].path.empty())
+                living.more[number].path = it->path().wstring(), living.more[number].living = &living;
+            continue;
+        }
+        if (!readName(stem, name))
             continue; // names of another console, or levels of detail of their own
         Entry &entry = m_entries[name];
         m_shapes[name.bits & 0x3FFFu] = 1;
@@ -729,6 +748,9 @@ void SrTextures::addFolder(const std::wstring &given)
             entry.look = look;
         }
     }
+    for (auto &item : m_living)
+        if (const auto it = m_entries.find(item.first); it != m_entries.end())
+            it->second.living = &item.second;
     addNames(folder, before);
 }
 
@@ -1532,7 +1554,15 @@ Vulkan::ImageHandle SrTextures::find(const TextureDescriptor &desc)
     Entry &entry = it->second.same ? *it->second.same : it->second;
     entry.used = m_frame;
     if (entry.state == State::Loaded)
-        return entry.texture;
+    {
+        if (!entry.living)
+            return entry.texture;
+        Living &living = *entry.living;
+        living.used = m_frame;
+        for (Entry &one : living.more)
+            ask(one);
+        return living.image ? living.image : entry.texture;
+    }
     if (entry.state == State::Known)
     {
         // The measures of a shape (see draw_shape in the shader) are a few bytes: taken at once, or the plain
@@ -1696,6 +1726,83 @@ void SrTextures::reflect(Vulkan::CommandBuffer &cmd, const Vulkan::Image &screen
     }
 }
 
+Vulkan::ImageHandle SrTextures::shadow(int place)
+{
+    if (place < 1 || place > 4 || m_shadows[place].path.empty())
+        return {};
+    ask(m_shadows[place]);
+    return m_shadows[place].state == State::Loaded ? m_shadows[place].texture : Vulkan::ImageHandle{};
+}
+
+void SrTextures::live(Vulkan::CommandBuffer &cmd)
+{
+    for (Entry &shadow : m_shadows)
+        if (shadow.state == State::Loaded && shadow.used + 1200u < m_frame) // another track
+        {
+            m_memory -= shadow.memory;
+            shadow.texture = {};
+            shadow.state = State::Known;
+            shadow.memory = 0;
+        }
+    for (auto &item : m_living)
+    {
+        Living &living = item.second;
+        const auto it = m_entries.find(item.first);
+        if (it == m_entries.end())
+            continue;
+        Entry &first = it->second;
+        if (living.used + 600u < m_frame) // not on the screen any more
+        {
+            m_generation += living.image ? 1u : 0u;
+            m_memory -= living.memory;
+            living.image = {};
+            living.memory = 0;
+            living.at = -1;
+            for (Entry &one : living.more)
+                if (one.state == State::Loaded)
+                {
+                    m_memory -= one.memory;
+                    one.texture = {};
+                    one.state = State::Known;
+                    one.memory = 0;
+                }
+            continue;
+        }
+        bool all = first.state == State::Loaded;
+        for (const Entry &one : living.more)
+            all = all && one.state == State::Loaded && one.texture->get_width() == first.texture->get_width() && one.texture->get_height() == first.texture->get_height() &&
+                  one.texture->get_format() == first.texture->get_format() && one.texture->get_create_info().levels == first.texture->get_create_info().levels;
+        if (!all)
+            continue;
+        const bool fresh = !living.image;
+        if (fresh)
+        {
+            auto info = Vulkan::ImageCreateInfo::immutable_2d_image(first.texture->get_width(), first.texture->get_height(), first.texture->get_format());
+            info.levels = first.texture->get_create_info().levels;
+            info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            living.image = m_device.create_image(info);
+            if (!living.image)
+                continue;
+            living.memory = first.memory;
+            m_memory += living.memory;
+            ++m_generation;
+        }
+        const int count = int(living.more.size()) + 1, now = int(std::fmod(seconds() * 7.5, double(count)));
+        if (now == living.at)
+            continue;
+        living.at = now;
+        const Vulkan::Image &to = *living.image, &from = now ? *living.more[size_t(now) - 1u].texture : *first.texture;
+        constexpr VkPipelineStageFlags2 read = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        cmd.image_barrier(to, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, fresh ? VkPipelineStageFlags2(VK_PIPELINE_STAGE_2_NONE) : read, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        cmd.image_barrier(from, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, read, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        for (uint32_t i = 0; i < from.get_create_info().levels; ++i) // the short way of the library gives all levels the size of the first
+            cmd.copy_image(to, from, {}, {}, {std::max(1u, from.get_width() >> i), std::max(1u, from.get_height() >> i), 1}, {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1}, {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1});
+        cmd.image_barrier(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, 0, read, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        cmd.image_barrier(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, read, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    }
+}
+
 void SrTextures::loadLoop()
 {
     for (;;)
@@ -1766,6 +1873,8 @@ void SrTextures::frame()
             info.misc |= Vulkan::IMAGE_MISC_GENERATE_MIPS_BIT;
             bytes += bytes / 3;
         }
+        if (entry->living)
+            info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         entry->texture = m_device.create_image(info, initial.data());
         entry->state = entry->texture ? State::Loaded : State::Failed;
         if (!entry->texture)

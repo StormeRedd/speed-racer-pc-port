@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  120 FPS &nbsp;•&nbsp; Dynamic weather &nbsp;•&nbsp; New menus &nbsp;•&nbsp; 25 V2 cars &nbsp;•&nbsp; Paint your car &nbsp;•&nbsp; Online for 8 players
+  120 FPS &nbsp;•&nbsp; 4 new tracks in space &nbsp;•&nbsp; Dynamic weather &nbsp;•&nbsp; New menus &nbsp;•&nbsp; 25 V2 cars &nbsp;•&nbsp; Paint your car &nbsp;•&nbsp; Online for 8 players
 </p>
 
 <p align="center"><b><a href="https://github.com/StormeRedd/speed-racer-pc-port/releases/latest">⬇️ Download for Windows</a></b> &nbsp;•&nbsp; <a href="README.pt-BR.md">Leia em português</a></p>
@@ -31,6 +31,7 @@ The program is the game's own code converted for PC; everything else comes from 
 
 | In the download | Not in the download yet |
 |---|---|
+| The six tracks of your disc | The four Grand Prix Space tracks |
 | 60 or 120 FPS, high resolution, ultrawide | New menus (it uses the original ones) |
 | Rain, snow, night and fog | Online play |
 | Improved handling and new sounds | V2 cars and car painting |
@@ -38,10 +39,19 @@ The program is the game's own code converted for PC; everything else comes from 
 
 ## ✨ Features
 
+### 🪐 Grand Prix Space (new in 3.2)
+- **Four new tracks in space**, each on a world of its own, and each can be raced in reverse too: **Asteroid Belt** (short), **Ice Planet** (medium), **Temple of the Sun** (long) and **Black Hole** (the longest)
+- **Each planet has its own storm**: sand, ice, fire and stretched light; it can be turned off when creating a room
+- Jumps from one piece of road to another, where you **control the car in the air**
+- They work alone, on split screen and online
+
+![Grand Prix Space](docs/space-tracks.jpg)
+
 ### 🔥 Picture
 - Up to **120 FPS** (60 or 120), ultrawide included
 - High internal resolution, drawn by the graphics card (Vulkan 1.3)
 - Support for **HD texture packs**, on or off at any time
+- **New in 3.2:** with automatic quality, the game adapts to each graphics card and processor
 - New boost flames, speed barrier effects, reflections and lights
 - Full screen, borderless window or window
 
@@ -53,11 +63,13 @@ The program is the game's own code converted for PC; everything else comes from 
 - **Rain, thunderstorms, snow, fog, night, clouds and sun**, chosen by you or drawn for each race
 - Wet tracks, spray, and drops or flakes on the camera
 - **New in 3.1.1:** clouds with volume and distant rain, fog in banks, and drops that gather on a parked car and leave with the wind, at the same speed as before
+- **New in 3.2:** more realistic snow, and no more rain or snow in closed places
 - It can change in the middle of a race
 
 ### 💥 Race
 - Optional **improved handling**: stronger brakes, less grip on a wet track, collisions with more weight
 - The original handling is still there, untouched
+- **New in 3.2:** a real **handbrake** that makes the car slide, and hits and attacks with more physics
 - New crash and rain sounds, with a volume bar for each kind of sound
 
 ### 🎮 Menus
@@ -71,7 +83,7 @@ The program is the game's own code converted for PC; everything else comes from 
 |---|---|
 | ![Rain](docs/rain.jpg) | ![Menus](docs/menus.jpg) |
 
-### 🏎️ V2 cars (new in 3.1)
+### 🏎️ V2 cars
 - A futuristic **V2 of each of the 25 cars**, chosen beside the original; the original is still there
 - LEDs, lit wheels, light under the car, turbo flames, and light trails when braking and boosting
 - Each V2 has its own driver, steering wheel and sounds
@@ -89,6 +101,7 @@ The program is the game's own code converted for PC; everything else comes from 
 - Room list, private rooms, friends, invites, messages and a world ranking
 - Text and **voice chat**, with mute; the owner of the room can remove a player
 - Everybody sees the same weather and each other's paint
+- **New in 3.2:** cars no longer drive into each other, five songs to choose from in the room, and new titles for your name
 
 | Customize your car | Online |
 |---|---|
@@ -107,14 +120,14 @@ The program is the game's own code converted for PC; everything else comes from 
 
 | Folder | What it is |
 |---|---|
-| `game/` | The port's own code: online, weather, physics, menus, V2 cars, paint, sound, input, settings |
+| `game/` | The port's own code: online, weather, physics, menus, space tracks, V2 cars, paint, sound, input, settings |
 | `launcher/` | The launcher (C#, WPF) |
 | `gpu/` | The bridge to paraLLEl-GS, HD textures, reflections, car paint and the weather shaders |
 | `patches/` | The changes made to PS2Recomp and paraLLEl-GS |
 | `config/` | The recompiler's configuration for SLUS-21812 |
 | `tools/` | Scripts that translate the vector unit programs from your own disc |
 
-Left out on purpose: everything made from the game itself (the translated game code, HD textures, menu pictures, car models and paint, voices and music) and the online server.
+Left out on purpose: everything made from the game itself (the translated game code, HD textures, menu pictures, car models and paint, voices and music), the files of the space tracks and the online server.
 
 ## Building
 

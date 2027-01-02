@@ -477,6 +477,7 @@ struct Engine
                 cmd->image_barrier(*result.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, 0,
                                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
                 textures->reflect(*cmd, *result.image);
+                textures->live(*cmd);
             }
             device->submit(cmd, &p.fence);
         }
@@ -689,6 +690,7 @@ struct Engine
 Engine *g = nullptr;
 }
 
+namespace ParallelGS { void sr_write_notes(const char *path); }
 extern "C"
 {
 int srgpu_start(const SrGpuOptions *options)
@@ -822,6 +824,8 @@ void srgpu_gif(uint32_t path, const void *data, uint32_t bytes)
 }
 
 void srgpu_register(uint32_t address, uint64_t value) { if (g) g->push(KindRegister, address, value, 0, nullptr, 0); }
+
+void srgpu_notes(const char *path) { ParallelGS::sr_write_notes(path); }
 
 void srgpu_vsync(const uint64_t privileged[15], uint32_t field)
 {

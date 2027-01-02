@@ -121,6 +121,8 @@ namespace srcfg
         s->rift = static_cast<uint32_t>(number("Video/Barreira", 100, 0, 100));
         s->impact = static_cast<uint32_t>(number("Video/Batidas", 100, 0, 100));
         s->rain = text("Video/Chuva", "auto");
+        s->spaceAir = text("Video/Espaco", "proprio");
+        s->starDust = on("Video/Poeira", true), s->sunFlash = on("Video/Clarao", true), s->dustCloud = on("Video/NuvemPoeira", false);
         s->lens = static_cast<uint32_t>(number("Video/Lente", 100, 0, 200));
         s->modern = text("Video/Visual", "moderno") != "classico";
         s->icons = text("Jogo/Icones", "auto");
@@ -152,6 +154,14 @@ namespace srcfg
                     kept += (kept.empty() ? L"" : L"|") + one;
             }
             s->textures = kept;
+        }
+        if (!srfall::without(srfall::Textures)) // the pictures of the tracks in space: they are part of the game, not a pack
+        {
+            const wchar_t *const plus = _wgetenv(L"SR_MOD_PLUS"); // tests
+            const std::filesystem::path own = plus ? std::filesystem::path(plus) / L"altas" : home() / L"moderno" / L"espaco";
+            std::error_code error;
+            if (std::filesystem::is_directory(own, error))
+                s->textures = own.lexically_normal().wstring() + (s->textures.empty() ? L"" : L"|") + s->textures;
         }
         s->sharpen = number("Video/Realce", 25, 0, 100);
         s->samples = static_cast<uint32_t>(number("Video/Amostras", 0, 0, 16));

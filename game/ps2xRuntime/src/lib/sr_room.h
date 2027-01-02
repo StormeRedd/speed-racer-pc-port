@@ -8,12 +8,13 @@
 namespace srroom
 {
     constexpr int kSeats = 8, kNick = 12, kSay = 72, kName = 24;
+    constexpr int kTrackKinds = 10; // the six of the game and the four in space
     struct Rules // each number is the place of the choice in its list
     {
-        uint8_t mode = 0, track = 0, route = 0, laps = 1, level = 0, weather = 0, physics = 0, open = 0, next = 0; // next: after a race another track is drawn (0) or it stays (1); open: 0 only with the code, 1 anybody, 2 with a password
+        uint8_t mode = 0, track = 0, route = 0, laps = 1, level = 0, weather = 0, physics = 0, open = 0, next = 0, music = 0; // music: of the game (0), one of ours by lot (1), or the one that was chosen (2 to 6); next: after a race another track is drawn (0) or it stays (1); open: 0 only with the code, 1 anybody, 2 with a password
     };
     enum Mark : uint8_t { kReady = 1, kBusy = 2, kStuck = 4, kOver = 8 }; // busy: loading, racing or on its way back; stuck: its game stands still, only the window goes on; over: it has finished the race
-    struct Seat { bool used = false; std::string nick; int face = 0, car = -1, ping = -1; uint32_t paint = 0; /* of its car, see sr_garage.h */ uint32_t photo = 0; /* its own picture, see sr_photo.h; 0: a face of the game */ uint8_t marks = 0; bool ready() const { return marks & kReady; } bool busy() const { return marks & kBusy; } bool stuck() const { return marks & kStuck; } bool over() const { return marks & kOver; } };
+    struct Seat { bool used = false; std::string nick; int face = 0, car = -1, ping = -1; uint32_t title = 0; /* what stands under the nick, see sr_lobby_title.inl */ uint32_t paint = 0; /* of its car, see sr_garage.h */ uint32_t photo = 0; /* its own picture, see sr_photo.h; 0: a face of the game */ uint8_t marks = 0; bool ready() const { return marks & kReady; } bool busy() const { return marks & kBusy; } bool stuck() const { return marks & kStuck; } bool over() const { return marks & kOver; } };
     enum class Phase : uint8_t { Waiting, Counting, Racing };
     enum class Trouble { None, NotFound, Full, NickTaken, Closed, Lost, NoDoor, Version, Password, Expelled };
     struct Line { uint32_t id = 0; std::string nick, words; };
@@ -32,7 +33,7 @@ namespace srroom
         std::vector<Line> talk;
         int round = 0, tracks[kRounds] = {-1, -1, -1, -1}; std::vector<Row> table; // the race of the championship that runs or comes next, from 1; 5: it is decided; the best comes first
     };
-    struct Me { std::string nick; int face = 0, car = -1; uint32_t paint = 0, photo = 0; bool ready = false, busy = false, stuck = false, over = false; Order order; };
+    struct Me { std::string nick; int face = 0, car = -1; uint32_t paint = 0, photo = 0, title = 0; bool ready = false, busy = false, stuck = false, over = false; Order order; };
 
     bool open();                               // the door of this computer
     void tick(const Me &me);                   // once per picture; sends and hears

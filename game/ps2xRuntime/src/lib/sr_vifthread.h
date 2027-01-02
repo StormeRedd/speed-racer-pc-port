@@ -26,6 +26,7 @@ namespace srvif
         uint64_t privileged[15] = {};
     };
     void start(std::function<void(Job &)> run);
+    void whileWaiting(std::function<void()> does); // before start: called every few thousandths of a second while the game waits for this thread
     void stop();
     bool on();                       // the thread exists and the caller is not it
     Job *current();                  // the job being done, on that thread only

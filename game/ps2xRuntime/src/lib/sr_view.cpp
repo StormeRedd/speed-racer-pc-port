@@ -11,8 +11,11 @@
 #include "sr_pads.h"
 #include "sr_weather.h"
 #include "sr_online.h"
+#include <vector>
+#include <sstream>
 #include <thread>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -32,6 +35,7 @@ uint32_t srRaces(); // speed_racer.cpp
 // The graphics card's picture stays there when OpenGL can open what Vulkan made (GL_EXT_memory_object_win32): a copy inside
 // the card instead of two trips through the computer's memory for every picture.
 extern "C" __declspec(dllimport) void *__stdcall wglGetProcAddress(const char *name);
+extern "C" { __declspec(dllimport) void __stdcall glGenTextures(int, unsigned *); __declspec(dllimport) void __stdcall glDeleteTextures(int, const unsigned *); __declspec(dllimport) void __stdcall glBindTexture(unsigned, unsigned); __declspec(dllimport) void __stdcall glTexImage2D(unsigned, int, int, int, int, int, unsigned, unsigned, const void *); __declspec(dllimport) void __stdcall glTexParameteri(unsigned, unsigned, int); __declspec(dllimport) void __stdcall glCopyTexSubImage2D(unsigned, int, int, int, int, int, int, int); __declspec(dllimport) void __stdcall glGetTexImage(unsigned, int, unsigned, unsigned, void *); __declspec(dllimport) void __stdcall glPixelStorei(unsigned, int); } // (tests: the watcher)
 extern "C" __declspec(dllimport) int __stdcall CloseHandle(void *handle);
 extern "C" __declspec(dllimport) void __stdcall glTexSubImage2D(unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
 extern "C" __declspec(dllimport) void __stdcall glBindTexture(unsigned, unsigned);
@@ -164,6 +168,7 @@ namespace
         Clock::time_point shown{};
     } g_fine;
     std::atomic<uint32_t> g_most{100u}; // how much of the details the computer can keep
+    std::atomic<uint32_t> g_lighter{0u}; // the far scenery in simpler shapes
 
     // What the computer could keep is written down for two days: the next times the game begins with it, instead of finding it out
     // again in the first race (slower pictures for some seconds, then a small jump when the drawing changes).
@@ -179,23 +184,24 @@ namespace
     {
         std::error_code error;
         std::filesystem::create_directories(srcfg::beside(L"cache"), error);
-        std::ofstream(srcfg::beside(L"cache/nitidez.txt")) << fineKey(s) << '|' << g_fine.now << '|' << g_most.load() << '|' << today() << '\n';
+        std::ofstream(srcfg::beside(L"cache/nitidez.txt")) << fineKey(s) << '|' << g_fine.now << '|' << g_most.load() << '|' << today() << '|' << g_lighter.load() << '\n';
     }
     void recall(const srcfg::Settings &s)
     {
         std::ifstream file(srcfg::beside(L"cache/nitidez.txt"));
         std::string line, key;
-        unsigned samples = 0u, details = 0u;
+        unsigned samples = 0u, details = 0u, far_ = 0u;
         long long day = 0;
         if (!s.automatic || std::getenv("SR_FIXED") || std::getenv("SR_AUTOFIRST") || !std::getline(file, line))
             return;
         const size_t bar = line.find('|');
-        if (bar == std::string::npos || line.substr(0, bar) != fineKey(s) || std::sscanf(line.c_str() + bar, "|%u|%u|%lld", &samples, &details, &day) != 3 ||
+        if (bar == std::string::npos || line.substr(0, bar) != fineKey(s) || std::sscanf(line.c_str() + bar, "|%u|%u|%lld|%u", &samples, &details, &day, &far_) < 3 ||
             today() - day > 2 || today() < day || (samples != 1u && samples != 2u && samples != 4u && samples != 8u && samples != 16u) || samples > s.samples || (details != 50u && details != 100u))
             return;
         std::fprintf(stderr, "[auto] as the last time: %u samples, details %u\n", samples, details);
         g_fine.now = samples;
         g_most = details; // (the drawing starts after this and asks for samples())
+        g_lighter = std::min(far_, 2u);
     }
 
     // A race far below what was asked for leaves its reasons in the log: the card's memory, this computer, or the window.
@@ -307,6 +313,8 @@ namespace
                 if (f.most)
                     g_most = f.most;
                 srgpu::configure(f.now, true, s.sharpTextures);
+                // The card was not it: then it is the processor, which makes the list of what has to be drawn. What is far away in simpler shapes, first a little, then more.
+                if (const uint32_t l = g_lighter.load(); l < 2u) { g_lighter = l + 1u; f.settled = false; std::fprintf(stderr, "[auto] the processor holds it back: far scenery simpler, step %u\n", l + 1u); }
             }
             f.before = 0u; f.spared = false; f.slow = 0;
             if (!f.most) // (a crawl is of this moment: the next time the game begins as before)
@@ -347,6 +355,11 @@ namespace srview
 {
     uint32_t samples() { return g_fine.now ? g_fine.now : srcfg::get().samples; }
     uint32_t details() { return g_most.load(std::memory_order_relaxed); }
+    uint32_t lighter()
+    {
+        static const char *t = std::getenv("SR_LIGHTER"); if (t) return uint32_t(std::atoi(t)); // tests
+        return srcfg::get().automatic ? g_lighter.load(std::memory_order_relaxed) : 0u;
+    }
     void start()
     {
         srwin::attach(GetWindowHandle());
@@ -398,8 +411,10 @@ namespace srview
     }
 
     // Waiting for the monitor. In a window Windows itself puts the pictures together and nothing can tear: waiting there would only
-    // hold the game at the monitor's rate. Over the whole screen a picture that comes late is shown at once instead of at the next
-    // refresh, or a computer that makes 110 of 120 would fall to 60.
+    // hold the game at the monitor's rate. Over the whole screen with V-Sync it is the same now (srwin::together), and a picture waits
+    // for the refresh as long as the computer keeps up. One that does not would lose a quarter of its pictures by waiting for the next
+    // refresh every time: it shows them as they come. (Until 3.1.2 a late one went straight to the monitor: with 33 pictures a second
+    // all of them are late, and the screen was torn all the time though V-Sync was on.)
     static void sync(bool wanted)
     {
         using Interval = int(__stdcall *)(int);
@@ -407,12 +422,39 @@ namespace srview
         static const auto interval = reinterpret_cast<Interval>(wglGetProcAddress("wglSwapIntervalEXT"));
         static const auto names = reinterpret_cast<Names>(wglGetProcAddress("wglGetExtensionsStringEXT"));
         static const bool late = names && names() && std::strstr(names(), "WGL_EXT_swap_control_tear") != nullptr;
-        if (wanted) SetWindowState(FLAG_VSYNC_HINT); else ClearWindowState(FLAG_VSYNC_HINT);
+        static const int test = std::getenv("SR_SYNC") ? std::atoi(std::getenv("SR_SYNC")) : 99; // tests: -1 as until 3.1.2, 0 never; 1, 2, 3 also in a window, 3 with 180 Hz as if it had 60
+        static const bool strict = std::getenv("SR_SYNCHARD") != nullptr; // tests: waits also when it does not keep up
+        static bool was = false, keeps = true;
+        static int told = 9, pictures = 0, bad = 0, good = 0, patience = 6;
+        static auto since = Clock::now();
+        const bool whole = srwin::screen() != srwin::Screen::Window;
+        if (wanted != was)
+        {
+            was = wanted;
+            if (wanted) SetWindowState(FLAG_VSYNC_HINT); else ClearWindowState(FLAG_VSYNC_HINT);
+            told = 9; // (raylib sets its own)
+        }
+        srwin::together(wanted && test != -1);
         if (!interval) return;
-        const int now = !wanted || srwin::screen() == srwin::Screen::Window ? 0 : late ? -1 : 1;
-        static int told = 9;
+        // Does it keep up? Looked at twice a second; each time waiting turned out to be too much it is tried again later than before.
+        ++pictures;
+        const float passed = std::chrono::duration<float>(Clock::now() - since).count();
+        if (passed > 0.5f)
+        {
+            const float rate = static_cast<float>(pictures) / passed, most = static_cast<float>(srwin::refresh()) / static_cast<float>(test > 0 && test < 9 ? test : 1);
+            const float goal = srcfg::get().rate ? std::min(most, static_cast<float>(srcfg::get().rate)) : most;
+            bad = rate < goal * 0.93f ? bad + 1 : 0;
+            good = rate > goal * 0.985f ? good + 1 : 0;
+            pictures = 0;
+            since = Clock::now();
+            if (keeps && bad >= 2) { keeps = false; good = 0; }
+            else if (!keeps && good >= patience) { keeps = true; bad = 0; patience = std::min(patience * 2, 60); }
+        }
+        const int wait = strict || keeps ? 1 : 0;
+        const int now = test != 99 ? (test < 0 ? (late ? -1 : 1) : test * wait) : !wanted || !whole ? 0 : wait;
+        if (now == told) return;
         const int took = interval(now);
-        if (now != told) std::fprintf(stderr, "[screen] waits for the monitor: %s%s\n", now == 0 ? "no" : now < 0 ? "yes, late pictures at once" : "yes", took ? "" : " (refused)");
+        std::fprintf(stderr, "[screen] waits for the monitor: %s%s\n", now == 0 ? (wanted && whole ? "no, it does not keep up" : "no") : now < 0 ? "yes, late pictures at once" : "yes", took ? "" : " (refused)");
         told = now;
     }
 
@@ -452,9 +494,9 @@ namespace srview
             srwin::screen(srwin::screen() != srwin::Screen::Window ? srwin::Screen::Window : wanted != srwin::Screen::Window ? wanted : srwin::Screen::Full);
             cursor();
             toggled = true;
-            sync(s.vsync);
         }
-        srcfg::windowSize(GetScreenWidth(), GetScreenHeight());
+        sync(srcfg::get().vsync);
+        srcfg::windowSize(GetScreenWidth(), srwin::height(GetScreenHeight()));
         srwin::follow(s.followScreen ? s.rate : 0u);
         static bool asked = false;
         if (!asked && srgpu::on())
@@ -477,7 +519,6 @@ namespace srview
             srwin::screen(wanted);
             toggled = false;
         }
-        sync(s.vsync);
         SetMasterVolume(static_cast<float>(s.volume) / 100.0f);
         if (old && (old->samples != s.samples || old->automatic != s.automatic || old->sharpTextures != s.sharpTextures || old->rate != s.rate || old->detail != s.detail))
         {
@@ -519,14 +560,14 @@ namespace srview
 
     void where(float (&r)[4])
     {
-        const srcfg::Settings &s = srcfg::get(); const float W = static_cast<float>(GetScreenWidth()), H = static_cast<float>(GetScreenHeight()), shape = s.shape == srcfg::Shape::Stretch ? W / std::max(1.0f, H) : srcfg::gameAspect();
+        const srcfg::Settings &s = srcfg::get(); const float W = static_cast<float>(GetScreenWidth()), H = static_cast<float>(srwin::height(GetScreenHeight())), shape = s.shape == srcfg::Shape::Stretch ? W / std::max(1.0f, H) : srcfg::gameAspect();
         r[2] = std::min(W, H * shape); r[3] = std::min(H, W / shape); r[0] = (W - r[2]) * 0.5f; r[1] = (H - r[3]) * 0.5f;
     }
 
     void draw(const Texture &image, unsigned width, unsigned height)
     {
         const srcfg::Settings &s = srcfg::get();
-        const float screenWidth = static_cast<float>(GetScreenWidth()), screenHeight = static_cast<float>(GetScreenHeight());
+        const float screenWidth = static_cast<float>(GetScreenWidth()), screenHeight = static_cast<float>(srwin::height(GetScreenHeight()));
         const float shape = s.shape == srcfg::Shape::Stretch ? screenWidth / std::max(1.0f, screenHeight) : srcfg::gameAspect();
         const float w = std::min(screenWidth, screenHeight * shape), h = std::min(screenHeight, screenWidth / shape);
         const Rectangle from{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)};
@@ -559,9 +600,55 @@ namespace srview
             srmeter::draw(s.fps);
     }
 
+    // Tests: SR_WATCH=name looks at every picture of the race: what is there for a moment only, and then as it was before, is a fault. It keeps the picture before, the fault and the one after.
+    void watch()
+    {
+        static const char *const name = std::getenv("SR_WATCH"); if (!name || !srRacing()) return;
+        constexpr int kKept = 16, kLevel = 3, kX = 15, kY = 8; using Mip = void(__stdcall *)(unsigned); static const Mip mip = reinterpret_cast<Mip>(wglGetProcAddress("glGenerateMipmap")); if (!mip) return;
+        static unsigned tex[kKept] = {}; static int w = 0, h = 0; static uint64_t n = 0; static std::array<std::array<std::array<float, 3>, kX * kY>, kKept> mean{}; static double last = 0.0; static int found = 0; static std::vector<uint8_t> small;
+        rlDrawRenderBatchActive(); const int nw = GetRenderWidth(), nh = GetRenderHeight(); if (nw < 64 || nh < 64) return;
+        if (nw != w || nh != h) { if (tex[0]) glDeleteTextures(kKept, tex); glGenTextures(kKept, tex); w = nw; h = nh; n = 0; for (unsigned t : tex) { glBindTexture(0x0DE1, t); glTexImage2D(0x0DE1, 0, 0x8051, w, h, 0, 0x1907, 0x1401, nullptr); glTexParameteri(0x0DE1, 0x2801, 0x2703); } }
+        const int at = int(n % kKept); glBindTexture(0x0DE1, tex[at]); glCopyTexSubImage2D(0x0DE1, 0, 0, 0, 0, 0, w, h); mip(0x0DE1);
+        const int sw = std::max(1, w >> kLevel), sh = std::max(1, h >> kLevel); small.resize(size_t(sw) * sh * 3); glPixelStorei(0x0D05, 1); glGetTexImage(0x0DE1, kLevel, 0x1907, 0x1401, small.data()); glBindTexture(0x0DE1, 0);
+        auto &m = mean[size_t(at)]; for (auto &b : m) b = {}; std::array<int, kX * kY> many{};
+        for (int y = 0; y < sh; ++y) for (int x = 0; x < sw; ++x) { const size_t b = size_t(y * kY / sh * kX + x * kX / sw); const uint8_t *const p = &small[(size_t(y) * sw + x) * 3]; for (int k = 0; k < 3; ++k) m[b][size_t(k)] += p[k]; ++many[b]; }
+        for (size_t b = 0; b < m.size(); ++b) for (float &v : m[b]) v /= float(std::max(1, many[b]));
+        const auto far = [&](size_t b, uint64_t i, uint64_t j) { float most = 0.0f; for (size_t k = 0; k < 3; ++k) most = std::max(most, std::fabs(mean[size_t(i % kKept)][b][k] - mean[size_t(j % kKept)][b][k])); return most; };
+        static const float much = std::getenv("SR_WATCHMUCH") ? float(std::atof(std::getenv("SR_WATCHMUCH"))) : 34.0f; static const int least = std::getenv("SR_WATCHLEAST") ? std::atoi(std::getenv("SR_WATCHLEAST")) : 5;
+        if (n > 12 && GetTime() - last > 0.6 && found < 80)
+            for (uint64_t k = 1; k <= 8; ++k)
+            {
+                const uint64_t before = n - k - 1; int count = 0;
+                for (size_t b = 0; b < m.size(); ++b) { float off = 1e9f; for (uint64_t i = before + 1; i < n; ++i) off = std::min({off, far(b, i, before), far(b, i, n)}); count += off > much && far(b, n, before) < off * 0.45f && far(b, before, before - 1) < off * 0.6f; /* (also while everything goes by) */  }
+                if (count < least) continue;
+                last = GetTime(); const int id = found++; const float clock = srweather::raceClock(); std::fprintf(stderr, "[watch] %d: %d of %d parts for %d pictures at %.2f s\n", id, count, kX * kY, int(k), clock);
+                srgpu::notes((std::string(name) + "_" + std::to_string(id) + "_desenhos.txt").c_str()); const uint64_t which[3] = {before, before + 1, n}; std::vector<Image> all;
+                for (uint64_t i : which) { Image one = GenImageColor(w, h, BLACK); ImageFormat(&one, PIXELFORMAT_UNCOMPRESSED_R8G8B8); glBindTexture(0x0DE1, tex[i % kKept]); glGetTexImage(0x0DE1, 0, 0x1907, 0x1401, one.data); all.push_back(one); } glBindTexture(0x0DE1, 0);
+                std::thread([all, id, clock, count, k] { for (size_t i = 0; i < all.size(); ++i) { Image one = all[i]; ImageFlipVertical(&one); ExportImage(one, (std::string(name) + "_" + std::to_string(id) + "_" + std::string(1, char('a' + i)) + "_" + std::to_string(int(clock * 10.0f)) + "_" + std::to_string(count) + "x" + std::to_string(k) + ".png").c_str()); UnloadImage(one); } }).detach(); break;
+            }
+        glPixelStorei(0x0D05, 4); ++n;
+    }
+
     void photo()
     {
+        watch();
         // Tests: the finished picture, when somebody asks for it by leaving the wanted name in this file (works with the monitor off).
+        // Tests: SR_BURST="name,pictures,second,second..": so many pictures, one right after the other, at those seconds of the race: does anything flicker?
+        if (static const char *const burst = std::getenv("SR_BURST"); burst)
+        {
+            static std::string name; static std::vector<double> when; static int many = 0, taken = 0; static size_t at = 0; static double began = -1.0; static std::vector<Image> kept;
+            if (name.empty()) { std::stringstream in(burst); std::string one; std::getline(in, name, ','); std::getline(in, one, ','); many = std::atoi(one.c_str()); while (std::getline(in, one, ',')) when.push_back(std::atof(one.c_str())); }
+            if (srRacing() && began < 0.0) began = GetTime();
+            if (began >= 0.0 && at < when.size() && (taken > 0 || srweather::raceClock() >= when[at]))
+            {
+                rlDrawRenderBatchActive(); kept.push_back(LoadImageFromScreen()); { float p[9] = {}; srweather::lookNow(p); std::fprintf(stderr, "[burst] %zu %d from %.3f %.3f %.3f look %.5f %.5f %.5f up %.5f %.5f %.5f\n", at, taken, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]); }
+                if (++taken >= many)
+                {
+                    std::thread([all = std::move(kept), n = at] { for (size_t i = 0; i < all.size(); ++i) { ExportImage(all[i], (name + "_" + std::to_string(n) + "_" + std::to_string(i) + ".bmp").c_str()); UnloadImage(all[i]); } std::fprintf(stderr, "[burst] %zu written\n", n); }).detach();
+                    kept.clear(); taken = 0; ++at;
+                }
+            }
+        }
         static std::atomic<bool> saving{false};
         if (static const char *const ask = std::getenv("SR_SHOTASK"); ask && !saving)
             if (std::FILE *f = std::fopen(ask, "rb"))

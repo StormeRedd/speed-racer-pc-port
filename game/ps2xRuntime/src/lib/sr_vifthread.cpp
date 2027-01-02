@@ -22,6 +22,7 @@ namespace
     using Clock = std::chrono::steady_clock;
     std::thread g_thread;
     std::function<void(srvif::Job &)> g_run;
+    std::function<void()> g_meanwhile;
     std::mutex g_lock;
     std::condition_variable g_wake, g_doneSignal;
     std::deque<srvif::Job> g_jobs;
@@ -83,7 +84,10 @@ namespace
         {
             std::unique_lock<std::mutex> lock(g_lock);
             g_waiting.store(true, std::memory_order_seq_cst);
-            g_doneSignal.wait(lock, [&] { return g_done.load(std::memory_order_seq_cst) >= number; });
+            const auto done = [&] { return g_done.load(std::memory_order_seq_cst) >= number; };
+            // A long wait is the sound's hole: it is kept going meanwhile (Windows wakes this up every 2 to 15 thousandths of a second).
+            while (!g_doneSignal.wait_for(lock, std::chrono::milliseconds(2), done))
+                if (g_meanwhile) { lock.unlock(); g_meanwhile(); lock.lock(); }
             g_waiting.store(false);
         }
         // SR_GEOWAIT=<n>: after n waits, says where the next 12 come from.
@@ -129,6 +133,8 @@ namespace
 namespace srvif
 {
     Walk walk;
+
+    void whileWaiting(std::function<void()> does) { g_meanwhile = std::move(does); }
 
     void start(std::function<void(Job &)> run)
     {

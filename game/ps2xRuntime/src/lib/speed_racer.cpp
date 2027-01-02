@@ -4,6 +4,7 @@
 #include <vector>
 #include <algorithm>
 // Ajustes so do Speed Racer.
+#include "sr_space.h"
 #include "ps2_runtime.h"
 #include "sr_weather.h"
 #include "sr_config.h"
@@ -25,7 +26,7 @@ namespace
         uint32_t p;
         std::memcpy(&p, s, 4);
         // MabString: o primeiro campo aponta para o texto
-        if (p >= 0x600000u && p < 0x4000000u) { const char *q = reinterpret_cast<const char *>(rdram + p); if (*q == 0 || (*q >= 32 && *q < 127)) return q; }
+        if (p >= 0x600000u && p < 0x8000000u) { const char *q = reinterpret_cast<const char *>(rdram + p); if (*q == 0 || (*q >= 32 && *q < 127)) return q; }
         return s;
     }
 }
@@ -78,9 +79,9 @@ int srTurn()
     if (!g_ram) return 0;
     const auto word = [](uint32_t a) { uint32_t v; std::memcpy(&v, g_ram + (a & PS2_RAM_MASK & ~3u), 4); return v; };
     const uint32_t windows = word(0x5EE58Cu);
-    if (windows < 0x100000u || windows >= 0x4000000u) return 0;
+    if (windows < 0x100000u || windows >= 0x8000000u) return 0;
     const uint32_t count = word(windows + 0xB4u), list = word(windows + 0xB8u);
-    if (count > 4u || list < 0x100000u || list >= 0x4000000u) return 0;
+    if (count > 4u || list < 0x100000u || list >= 0x8000000u) return 0;
     int who = 0;
     for (uint32_t n = 0; n < count; ++n)
         if (const uint32_t c = word(list + n * 4u); c < 2u) who |= 1 << c;
@@ -169,6 +170,7 @@ bool srDrive(float &steer, bool &faster, bool &brake)
         static uint32_t stood = 0u; static int64_t since = 0;
         if (stood != race) { stood = race; since = millis(); }
         if (millis() - since < static_cast<int64_t>(stands * 1000.0f)) { steer = 0.0f; faster = brake = false; return true; }
+        if (millis() - since < static_cast<int64_t>(stands * 1000.0f) + 3000) { steer = 0.0f; faster = true; brake = false; return true; } // and as a person does: off, straight on
     }
     if (raced != race) { raced = race; way.clear(); way.push_back({lead, 0.0f}); near = found = 0; tries = 0; still = millis(); }
     for (size_t i = near > 6 ? near - 6 : 0; i < std::min(way.size(), near + 80); ++i)
@@ -178,10 +180,31 @@ bool srDrive(float &steer, bool &faster, bool &brake)
             if (const float d = len(less(way[i].at, at)); d < best) { best = d; found = i; }
     near = found;
     const size_t want = std::min(way.size() - 1, near + static_cast<size_t>((14.0f + fast * 0.38f) / 4.0f));
-    const P to = less(way[want].at, at);
+    P to = less(way[want].at, at);
+    static const float beside = std::getenv("SR_DRIVESIDE") ? static_cast<float>(std::atof(std::getenv("SR_DRIVESIDE"))) : 0.0f; // tests: so many metres to the right of the other's way
+    to = {to.x + right.x * beside, to.y + right.y * beside, to.z + right.z * beside};
     const float turn = std::atan2(dot(to, right), dot(to, ahead));
-    if (best > 30.0f && fast > 12.0f) return true; // it came in later and knows no way yet: straight on
+    if (static const bool wheel = std::getenv("SR_STEERTEST") != nullptr; wheel) // tests: does the car go straight on alone, and as much to the left as to the right?
+    {
+        static int64_t since = 0; static P from, nose, side; static int part = 0; static float was = 0.0f; const int64_t t = millis();
+        if (!since && fast > 3.0f) { since = t; from = at; nose = ahead; side = right; }
+        faster = true; brake = false; steer = 0.0f; if (!since) return true;
+        if (static int64_t each = 0; t - each > 14 && t - since < 5200) { each = t; std::fprintf(stderr, "[yaw] %lld %.0f side %.1f up %.2f fast %.1f along %.1f hold %x\n", static_cast<long long>(t - since), std::atan2(dot(ahead, side), dot(ahead, nose)) * 57.2958f, dot(less(at, from), side), up.y, fast, dot(vec(mine + 0x60u), ahead), srHold()); }
+        constexpr int64_t until[] = {2200, 2600, 3200, 3600, 4200}; constexpr float what[] = {0.0f, -1.0f, 0.0f, 1.0f, 0.0f}; constexpr const char *name[] = {"alone", "left", "after left", "right", "after right"};
+        if (part < 5) { steer = what[part]; if (t - since > until[part]) {
+            const float head = std::atan2(dot(ahead, side), dot(ahead, nose)) * 57.2958f; const P d = less(at, from);
+            std::fprintf(stderr, "[steer] %s: nose turned %.1f, %.1f m to the side after %.0f m, fast %.1f\n", name[part], head - was, dot(d, side), dot(d, nose), fast); was = head; ++part; } }
+        return true;
+    }
+    if (best > 30.0f && fast > 12.0f && !std::getenv("SR_TESTWAY")) return true; // it came in later and knows no way yet: straight on
     const int64_t now = millis();
+    if (static const bool jumps = std::getenv("SR_TESTWAY") != nullptr; jumps) // tests: the car is put to other places, the way of the other one does not help there
+        if (srspace::P p; srspace::line({at.x, at.y, at.z}, {ahead.x, ahead.y, ahead.z}, 16.0f + fast * 0.42f, p))
+        {
+            const P d = less({p.x, p.y, p.z}, at); const float t = std::atan2(dot(d, right), dot(d, ahead)); static int64_t moved = 0; static bool back = false; if (fast > 4.0f) moved = now;
+            if (!back && now - moved > 1800) back = true, moved = now; else if (back && now - moved > 1300) back = false, moved = now;
+            steer = back ? (t > 0.0f ? -1.0f : 1.0f) : std::clamp(t * 2.4f, -1.0f, 1.0f); static const float most = [] { const char *s = std::getenv("SR_DRIVEMOST"); return s ? float(std::atof(s)) : 98.0f; }(); faster = !back && fast < most; brake = back || fast > std::max(most * 1.25f, most < 98.0f ? 0.0f : 130.0f); return true;
+        }
     static const bool tell = std::getenv("SR_DRIVELOG") != nullptr;
     static int64_t told = 0;
     if (tell && now - told > 400)
@@ -224,7 +247,7 @@ void srDriverNames(const std::vector<std::pair<std::string, std::string>> &wante
     const auto text = [&](uint32_t a)
     {
         if (!(g_ram[a] & 1u)) return std::string(reinterpret_cast<const char *>(g_ram) + a + 1, std::min<size_t>(g_ram[a] / 2u, 10u));
-        const uint32_t n = word(a + 4u), p = word(a + 8u); return n < 64u && p > 0x100000u && p < 0x3FFFF00u ? std::string(reinterpret_cast<const char *>(g_ram) + p, n) : std::string();
+        const uint32_t n = word(a + 4u), p = word(a + 8u); return n < 64u && p > 0x100000u && p < 0x7FFFF00u ? std::string(reinterpret_cast<const char *>(g_ram) + p, n) : std::string();
     };
     if (records.empty() || word(records[0].at) != kKind || text(records[0].at + 4u) != records[0].car)
     {
@@ -263,7 +286,7 @@ void srKeepRam()
     bool now = IsKeyDown(90);
     if (byZone)
     {
-        const auto at = [](uint32_t a) { uint32_t v = 0u; if (a >= 0x100000u && a < 0x3FFFFFCu) std::memcpy(&v, g_ram + (a & ~3u), 4); return v; };
+        const auto at = [](uint32_t a) { uint32_t v = 0u; if (a >= 0x100000u && a < 0x7FFFFFCu) std::memcpy(&v, g_ram + (a & ~3u), 4); return v; };
         const uint32_t list = at(at(at(at(0x5ED460u) + 0x30u) + 0x140u) + 0x10u), body = at(at(list) + 0x7Cu), level = body ? at(body + 0x41Cu) : 0u;
         static int64_t since = 0;
         const int64_t t = millis();
@@ -275,7 +298,7 @@ void srKeepRam()
     if (now && !down)
         if (std::FILE *f = std::fopen((std::string(folder) + "/ram" + std::to_string(++number) + ".bin").c_str(), "wb"))
         {
-            std::fwrite(g_ram, 1, 0x4000000u, f);
+            std::fwrite(g_ram, 1, 0x8000000u, f);
             std::fclose(f);
         }
     down = now;
@@ -293,7 +316,7 @@ bool srRacing()
 {
     if (!g_ram)
         return false;
-    const auto word = [](uint32_t a) { uint32_t v = 0u; if (a >= 0x100000u && a < 0x4000000u - 4u) std::memcpy(&v, g_ram + (a & ~3u), 4); return v; };
+    const auto word = [](uint32_t a) { uint32_t v = 0u; if (a >= 0x100000u && a < 0x8000000u - 4u) std::memcpy(&v, g_ram + (a & ~3u), 4); return v; };
     const uint32_t race = word(word(0x5ED460u) + 0x30u), cars = race ? word(race + 0x140u) : 0u, count = cars ? word(cars + 0xCu) : 0u;
     const bool now = count >= 1u && count <= 16u;
     if (g_raceOn.exchange(now) != now) // (the window and the game both ask)
@@ -325,7 +348,8 @@ bool sr_cheat(uint8_t *rdram, R5900Context *ctx)
     return true;
 }
 
-std::atomic<unsigned> g_loadsOver{0};
+std::atomic<unsigned> g_loadsOver{0}; std::atomic<bool> g_loading{false};
+bool srLoading() { return g_loading.load(std::memory_order_relaxed); } // the game has a thread of its own that prepares what comes next
 unsigned srLoadsOver() { return g_loadsOver.load(std::memory_order_relaxed); } // how many times the game has finished loading
 // Diario do proprio jogo: funcao 0x12FFE0(grupo, nivel, texto, ...).
 void sr_log(uint8_t *rdram, R5900Context *ctx)
@@ -338,7 +362,14 @@ void sr_log(uint8_t *rdram, R5900Context *ctx)
     {
         static const auto start = std::chrono::steady_clock::now();
         g_opening.store(false, std::memory_order_relaxed); if (std::strstr(f, "Killed")) g_loadsOver.fetch_add(1u);
+        g_loading.store(std::strstr(f, "Spawning") != nullptr, std::memory_order_relaxed);
         if (on) std::fprintf(stderr, "[load] %.2f %s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), std::strstr(f, "Killed") ? "over" : "begins");
+    }
+    if (GPR_U32(ctx, 31) == 0x10257Cu) // no memory was left: which pool, how much was asked for, and by whom
+    {
+        static int told = 0; const uint32_t heap = GPR_U32(ctx, 17), size = GPR_U32(ctx, 18), sp = GPR_U32(ctx, 29); uint32_t back = 0, up = 0, pool[4] = {};
+        std::memcpy(&back, rdram + ((sp + 0x30u) & PS2_RAM_MASK), 4); std::memcpy(pool, rdram + ((0x5F0420u + heap * 16u) & PS2_RAM_MASK), 16); uint32_t part[4] = {}; if (pool[1]) std::memcpy(part, rdram + (pool[1] & PS2_RAM_MASK), 16); (void)up;
+        if (told++ < 40 || told % 500 == 0) std::fprintf(stderr, "[memory] none left in pool %u: %u bytes for %x; pool %x at %x, %u KB (%x %x)\n", heap, size, back, pool[0], part[1], part[2] / 1024u, part[0], part[3]);
     }
     if (!on) return;
     std::string out;

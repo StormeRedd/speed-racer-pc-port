@@ -12,6 +12,11 @@ namespace srwin
     enum class Screen { Window, Borderless, Full };
     void screen(Screen wanted);
     Screen screen();
+    // A window of exactly the monitor's size goes past Windows straight to the monitor, and a picture that comes late tears. With one line more, below
+    // the edge where nobody sees it, Windows puts the pictures together as it does for every window: nothing tears, and nothing has to wait.
+    void together(bool wanted);
+    int height(int whole);            // the height that is seen, of a window that is so high
+    unsigned refresh();               // the monitor's own rate now, in Hz
     void follow(unsigned rate);       // every picture: the pace the monitor should have while the game is in front and fills it; 0: its own
     // How busy the computer is, for the log: processor time (tenths of a microsecond) of the game, of all, and of nobody.
     struct Work { unsigned long long mine, all, idle, freeMemory; bool hidden, behind; };

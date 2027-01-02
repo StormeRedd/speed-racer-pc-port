@@ -113,6 +113,9 @@ namespace
         return answer;
     }
 
+    bool g_together = false; // one line more than the monitor
+    int g_high = 0;          // the monitor's height
+
     RECT monitor(bool work)
     {
         MONITORINFO info = {sizeof(info)};
@@ -174,7 +177,8 @@ namespace srwin
                         if (read && MonitorFromRect(&title, MONITOR_DEFAULTTONULL))
                             x = a, y = b;
                     }
-                    SetWindowPos(g_window, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+                    SetWindowPos(g_window, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+                    SetWindowPos(g_window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE); // seen in front of the others, without taking the keyboard
                 }
                 return;
             }
@@ -210,7 +214,9 @@ namespace srwin
                 ShowWindow(g_window, SW_MAXIMIZE);
             return;
         }
-        const RECT r = monitor(false);
+        RECT r = monitor(false);
+        g_high = r.bottom - r.top;
+        r.bottom += g_together ? 1 : 0;
         SetWindowLongPtrW(g_window, GWL_STYLE, (GetWindowLongPtrW(g_window, GWL_STYLE) & ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW)) | WS_POPUP);
         const HWND front = GetForegroundWindow();
         const bool above = wanted == Screen::Full && (front == g_window || !front || ours(GetWindowThreadProcessId(front, nullptr)));
@@ -220,6 +226,37 @@ namespace srwin
     }
 
     Screen screen() { return g_screen; }
+
+    void together(bool wanted)
+    {
+        if (wanted == g_together || !g_window)
+            return;
+        g_together = wanted;
+        if (g_screen == Screen::Window || IsIconic(g_window))
+            return;
+        const RECT r = monitor(false);
+        g_high = r.bottom - r.top;
+        SetWindowPos(g_window, nullptr, r.left, r.top, r.right - r.left, g_high + (wanted ? 1 : 0), SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+    }
+
+    int height(int whole) { return g_screen != Screen::Window && whole == g_high + 1 ? g_high : whole; }
+
+    unsigned refresh()
+    {
+        static unsigned hz = 60u;
+        static ULONGLONG asked = 0;
+        if (const ULONGLONG now = GetTickCount64(); !asked || now - asked > 2000)
+        {
+            asked = now;
+            MONITORINFOEXW info = {};
+            info.cbSize = sizeof(info);
+            DEVMODEW mode = {};
+            mode.dmSize = sizeof(mode);
+            if (g_window && GetMonitorInfoW(MonitorFromWindow(g_window, MONITOR_DEFAULTTONEAREST), &info) && EnumDisplaySettingsExW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode, 0) && mode.dmDisplayFrequency > 1)
+                hz = mode.dmDisplayFrequency;
+        }
+        return hz;
+    }
 
     // 120 pictures on a monitor of 180 Hz stay now one refresh, now two: the race jerks although every picture was in time. While the
     // game fills the screen, the monitor gets the fastest rate that holds a whole number of refreshes for each picture. One that has

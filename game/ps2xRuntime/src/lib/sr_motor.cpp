@@ -119,15 +119,15 @@ namespace srmotor
     }
     void step(uint8_t *rdram, float dt, uint32_t car, float pedal, float along, float across, float held, float brake, const float (&place)[3], const float (&going)[3], const float (&right)[3])
     {
-        const auto word = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x3FFFFFCu), 4); return v; };
-        const auto real = [&](uint32_t a) { float v; std::memcpy(&v, rdram + (a & 0x3FFFFFCu), 4); return v; };
-        const auto octet = [&](uint32_t a) { return rdram[a & 0x3FFFFFFu]; };
+        const auto word = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x7FFFFFCu), 4); return v; };
+        const auto real = [&](uint32_t a) { float v; std::memcpy(&v, rdram + (a & 0x7FFFFFCu), 4); return v; };
+        const auto octet = [&](uint32_t a) { return rdram[a & 0x7FFFFFFu]; };
         Slot &s = *slotOf(car, true); const int64_t now = millis();
         const bool fresh = now - s.seen.load(R) > 400; s.seen.store(now, R);
         static uint32_t steps = 0u; if (fresh || (++steps & 63u) < 8u) // who drives it: the car carries its name
         {
-            const uint8_t *const n = rdram + ((car + 0x30u) & 0x3FFFFFFu); char name[32] = {}; const uint32_t text = n[0] & 1u ? word(car + 0x38u) : car + 0x31u;
-            if (text >= 0x100000u && text < 0x4000000u) std::memcpy(name, rdram + (text & 0x3FFFFFFu), 31);
+            const uint8_t *const n = rdram + ((car + 0x30u) & 0x7FFFFFFu); char name[32] = {}; const uint32_t text = n[0] & 1u ? word(car + 0x38u) : car + 0x31u;
+            if (text >= 0x100000u && text < 0x8000000u) std::memcpy(name, rdram + (text & 0x7FFFFFFu), 31);
             static std::string last; if (last.size() < 200u && last.find(std::string(name) + " ") == std::string::npos) { last += std::string(name) + " "; std::fprintf(stderr, "[motor] a car is called %s\n", name); }
             int count = 0, who = -1; const srpaint::Pilot *const all = srpaint::pilots(count); for (int i = 0; i < count && who < 0; ++i) if (_stricmp(all[i].car.c_str(), name) == 0) who = i;
             const bool newer = who >= 0 && srgarage::versions(who) && srmods::newer(who);
@@ -135,7 +135,7 @@ namespace srmotor
         }
         const uint32_t body = word(car + 0x7Cu), engine = word(body + 0x8B4u); const bool own = (octet(car + 0x4B0u) & 0x40u) != 0u, on = octet(engine + 4u) != 0u;
         // The game's own engine goes on without being heard, for it is made only once.
-        if (takes(car)) if (const uint32_t sound = word(car + 0x174u); sound >= 0x100000u && sound < 0x4000000u) if (const uint32_t event = word(sound + 0xD0u); event && s.muted.load(R) != event) { s.muted.store(event, R); srcalls::set(0x5495C0u, event, 0.0f); }
+        if (takes(car)) if (const uint32_t sound = word(car + 0x174u); sound >= 0x100000u && sound < 0x8000000u) if (const uint32_t event = word(sound + 0xD0u); event && s.muted.load(R) != event) { s.muted.store(event, R); srcalls::set(0x5495C0u, event, 0.0f); }
 
         const uint32_t kind = word(body + 0x41Cu); const bool boosting = (kind != 0u && kind < 4u) || word(body + 0x4E4u) != 0u, pushing = pedal > 0.1f; const float fast = std::max(0.0f, along), dts = std::clamp(dt, 0.0f, 0.05f);
         const auto dice = [&] { s.dice ^= s.dice << 13; s.dice ^= s.dice >> 17; s.dice ^= s.dice << 5; return float(s.dice >> 8) / 16777216.0f; };

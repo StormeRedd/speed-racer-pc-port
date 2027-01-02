@@ -18,21 +18,23 @@ namespace srroom
 namespace
 {
     using sronline::Address;
-    constexpr uint8_t VERSION = 8;
+    constexpr uint8_t VERSION = 11; // 11: the song of the race; 9: the track in space, which an older game does not have; 10: the four of them, and the titles
     enum Kind : uint8_t { Find = 1, Here, Enter, No, State, Mine, Talk, Bye, Want, Piece };
 #pragma pack(push, 1)
     uint16_t testGroup() { static const uint16_t n = uint16_t(std::getenv("SR_GROUP") ? std::atoi(std::getenv("SR_GROUP")) : 0); return n; } // tests: copies of another group do not see each other; 0 for everybody else
     struct Head { char magic[4] = {'S', 'R', 'L', 'B'}; uint8_t version = VERSION, kind = 0; uint16_t none = testGroup(); };
     enum What : uint8_t { Code, Quick, List };
     struct FindP { Head h; char code[5] = {}; uint8_t what = Code, mode = 0; double sent = 0.0; };                                                     // is there a room of this name? (empty: any open one)
+    // One lap of the worlds of ice, of the sun and of the black hole takes from seven minutes to a quarter of an hour: who comes there by lot runs one; afterwards the number that was chosen comes back.
+    void fits(Rules &r) { static int full = -1; if (r.track >= 7) { if (r.laps > 0) full = r.laps; r.laps = 0; } else if (full >= 0) { r.laps = uint8_t(full); full = -1; } }
     struct HereP { Head h; uint64_t room = 0; char code[5] = {}, host[kNick + 1] = {}, name[2 * kName + 1] = {}; Rules rules; uint8_t people = 0, phase = 0, what = 0, quick = 0, open = 0; double sent = 0.0; };
     struct NoP { Head h; uint8_t why = 0; };
     struct MineP // a person, told again and again: also the way to come in
     {
-        Head h; char code[5] = {}; uint64_t room = 0, pass = 0, key = 0; char nick[kNick + 1] = {}; uint8_t face = 0, car = 255, marks = 0; uint16_t ping = 0xFFFF; uint32_t paint = 0, photo = 0; double sent = 0.0; uint32_t heardTalk = 0, said = 0; char words[kSay + 1] = {};
+        Head h; char code[5] = {}; uint64_t room = 0, pass = 0, key = 0; char nick[kNick + 1] = {}; uint8_t face = 0, car = 255, marks = 0; uint16_t ping = 0xFFFF; uint32_t paint = 0, photo = 0, title = 0; double sent = 0.0; uint32_t heardTalk = 0, said = 0; char words[kSay + 1] = {};
         uint32_t ended = 0; uint8_t orders = 0; struct EndP { uint8_t who = 255, car = 255, there = 0; } order[8]; // how the last race ended, as it was seen there
     };
-    struct SeatP { uint8_t used = 0, face = 0, car = 255, marks = 0; uint16_t ping = 0xFFFF; uint32_t paint = 0, photo = 0; char nick[kNick + 1] = {}; uint32_t ip = 0; uint16_t port = 0; };
+    struct SeatP { uint8_t used = 0, face = 0, car = 255, marks = 0; uint16_t ping = 0xFFFF; uint32_t paint = 0, photo = 0, title = 0; char nick[kNick + 1] = {}; uint32_t ip = 0; uint16_t port = 0; };
     struct RowP { char nick[kNick + 1] = {}; uint8_t face = 0, car = 255, person = 0, got[kRounds] = {255, 255, 255, 255}; };
     struct StateP
     {
@@ -86,9 +88,9 @@ namespace
     std::vector<int> g_bag;
     int draw(int now)
     {
-        if (g_bag.empty()) { for (int i = 0; i < 6; ++i) g_bag.push_back(i); std::shuffle(g_bag.begin(), g_bag.end(), luck()); }
+        if (g_bag.empty()) { for (int i = 0; i < kTrackKinds; ++i) g_bag.push_back(i); std::shuffle(g_bag.begin(), g_bag.end(), luck()); }
         size_t at = g_bag.size() - 1; if (g_bag[at] == now && at > 0) --at;
-        const int t = g_bag[at]; g_bag.erase(g_bag.begin() + std::ptrdiff_t(at)); return t == now ? (t + 1 + int(luck()() % 5u)) % 6 : t;
+        const int t = g_bag[at]; g_bag.erase(g_bag.begin() + std::ptrdiff_t(at)); return t == now ? (t + 1 + int(luck()() % unsigned(kTrackKinds - 1))) % kTrackKinds : t;
     }
 
     // --- the championship
@@ -99,14 +101,14 @@ namespace
         for (Order &o : g_orders) o = {};
         if (g_view.rules.mode != kChampionship) { anew(); return; }
         if (g_view.round < 1 || g_view.round > kRounds) { anew(); g_view.round = 1; }
-        g_view.tracks[g_view.round - 1] = g_view.rules.track % 6;
+        g_view.tracks[g_view.round - 1] = g_view.rules.track % kTrackKinds;
         std::fprintf(stderr, "[room] championship: race %d of %d, %zu in the table\n", g_view.round, kRounds, g_view.table.size());
     }
     int another() // a track that this championship has not had
     {
-        if (g_view.rules.mode != kChampionship || g_view.round >= kRounds) return draw(g_view.rules.track % 6);
-        std::vector<int> left; for (int t = 0; t < 6; ++t) if (std::find(std::begin(g_view.tracks), std::end(g_view.tracks), t) == std::end(g_view.tracks)) left.push_back(t);
-        return left.empty() ? draw(g_view.rules.track % 6) : left[luck()() % left.size()];
+        if (g_view.rules.mode != kChampionship || g_view.round >= kRounds) return draw(g_view.rules.track % kTrackKinds);
+        std::vector<int> left; for (int t = 0; t < kTrackKinds; ++t) if (std::find(std::begin(g_view.tracks), std::end(g_view.tracks), t) == std::end(g_view.tracks)) left.push_back(t);
+        return left.empty() ? draw(g_view.rules.track % kTrackKinds) : left[luck()() % left.size()];
     }
     // The points of the race that runs. Everybody tells how it ended; the one who has seen the most is believed. May be done again when more is known.
     bool scored(const Order &mine)
@@ -170,7 +172,7 @@ namespace
         {
             const Seat &s = g_view.seats[i]; SeatP &o = p.seats[i];
             if (!s.used) continue;
-            o.used = 1; o.face = uint8_t(s.face); o.car = s.car < 0 ? 255u : uint8_t(s.car); o.paint = s.paint; o.photo = s.photo; o.marks = s.marks; o.ping = s.ping < 0 ? 0xFFFFu : uint16_t(std::min(s.ping, 9999)); put(o.nick, s.nick);
+            o.used = 1; o.face = uint8_t(s.face); o.car = s.car < 0 ? 255u : uint8_t(s.car); o.paint = s.paint; o.photo = s.photo; o.title = s.title; o.marks = s.marks; o.ping = s.ping < 0 ? 0xFFFFu : uint16_t(std::min(s.ping, 9999)); put(o.nick, s.nick);
             const bool here = (ntohl(g_seats[i].ip) >> 24) == 127u && (ntohl(g_people[to].at.ip) >> 24) != 127u; // on my own computer: found where I am
             o.ip = i == g_view.me || here ? 0u : g_seats[i].ip; o.port = i == g_view.me ? 0u : g_seats[i].port;
         }
@@ -219,7 +221,7 @@ namespace
         bool other = false;
         const auto set = [&](auto &to, auto v) { if (to != v) { to = v; other = true; } };
         if (!nick.empty() && nick != s.nick && g_view.phase == Phase::Waiting) { bool mine = true; for (int i = 0; i < kSeats; ++i) if (i != at && g_view.seats[i].used && g_view.seats[i].nick == nick) mine = false; if (mine) set(s.nick, nick); }
-        set(s.face, int(p.face) % 25); set(s.photo, p.photo);
+        set(s.face, int(p.face) % 25); set(s.photo, p.photo); set(s.title, p.title);
         if (g_view.phase != Phase::Racing || !s.busy())
             if (const int car = p.car < 25u ? int(p.car) : -1; car != s.car && free(car, at)) set(s.car, car); // the first to choose keeps it
         if (s.car >= 0 && s.car == int(p.car)) set(s.paint, p.paint); else set(s.paint, 0u);
@@ -233,10 +235,10 @@ namespace
     {
         Seat &s = g_view.seats[g_view.me];
         const uint8_t marks = uint8_t((me.ready && s.car >= 0 ? kReady : 0) | (me.busy ? kBusy : 0) | (me.stuck ? kStuck : 0) | (me.over ? kOver : 0));
-        if (s.nick != me.nick || s.face != me.face || s.photo != me.photo || s.marks != marks) g_told = 0.0;
+        if (s.nick != me.nick || s.face != me.face || s.photo != me.photo || s.title != me.title || s.marks != marks) g_told = 0.0;
         if (me.car != s.car && free(me.car, g_view.me)) { s.car = me.car; g_told = 0.0; }
         if (const uint32_t paint = s.car == me.car ? me.paint : 0u; paint != s.paint) { s.paint = paint; g_told = 0.0; }
-        s.nick = me.nick; s.face = me.face; s.photo = me.photo; s.marks = marks; s.ping = 0;
+        s.nick = me.nick; s.face = me.face; s.photo = me.photo; s.title = me.title; s.marks = marks; s.ping = 0;
         while (!g_waiting.empty()) { say({0, me.nick, g_waiting.front()}); g_waiting.pop_front(); }
         for (int i = 0; i < kSeats; ++i)
             if (i != g_view.me && g_view.seats[i].used && now - g_people[i].heard > 8.0)
@@ -264,7 +266,7 @@ namespace
         g_view.startsIn = g_view.phase == Phase::Counting ? float(std::max(0.0, g_startAt - now)) : 0.0f;
         if (g_view.phase == Phase::Counting && now >= g_startAt)
         {
-            if (const char *const at = std::getenv("SR_TESTTRACK")) { int t = 0, r = 0; std::sscanf(at, "%d,%d", &t, &r); g_view.rules.track = uint8_t(t); g_view.rules.route = uint8_t(r); } if (const char *const at = std::getenv("SR_TESTLEVEL")) g_view.rules.level = uint8_t(std::atoi(at)); // tests
+            if (const char *const at = std::getenv("SR_TESTTRACK")) { int t = 0, r = 0; std::sscanf(at, "%d,%d", &t, &r); g_view.rules.track = uint8_t(t); g_view.rules.route = uint8_t(r); if (t >= 6) g_view.rules.laps = 0; } if (const char *const at = std::getenv("SR_TESTLEVEL")) g_view.rules.level = uint8_t(std::atoi(at)); // tests
             g_view.phase = Phase::Racing; g_view.race = std::max(uint32_t(std::time(nullptr)), g_view.race + 1u); g_view.dice = uint32_t(luck()()) | 1u; g_view.racers = 0; g_view.open = 0; int n = 0;
             for (int i = 0; i < kSeats; ++i) { g_view.places[i] = -1; g_view.cars[i] = -1; if (g_view.seats[i].used && !g_view.seats[i].busy()) { g_view.places[i] = n++; g_joined[i] = now; g_view.racers |= uint8_t(1u << i); g_view.seats[i].marks |= kBusy; } }
             remember(); begins();
@@ -273,7 +275,7 @@ namespace
             g_since = now; g_told = 0.0; g_restAt = 0.0; g_rested = false; g_view.nextIn = -1.0f;
             std::fprintf(stderr, "[room] race %u with %d people of %d\n", g_view.race, free, seats());
         }
-        else if (g_view.phase == Phase::Racing && now - g_since > 4.0 && !busy) { ended(me.order); if (g_view.nextTrack >= 0 && g_view.rules.next == 0) { g_view.rules.track = uint8_t(g_view.nextTrack); g_view.rules.route = uint8_t(g_view.nextRoute); say({0, "", srwords::notice(srwords::Drawn)}); } g_view.nextTrack = -1; g_view.phase = Phase::Waiting; g_rested = g_restAt > 0.0 && now >= g_restAt; g_restAt = 0.0; g_view.nextIn = -1.0f; g_view.racers = 0; g_view.open = 0; g_told = 0.0; } // everybody is back
+        else if (g_view.phase == Phase::Racing && now - g_since > 4.0 && !busy) { ended(me.order); if (g_view.nextTrack >= 0 && g_view.rules.next == 0) { g_view.rules.track = uint8_t(g_view.nextTrack); g_view.rules.route = uint8_t(g_view.nextRoute); fits(g_view.rules); say({0, "", srwords::notice(srwords::Drawn)}); } g_view.nextTrack = -1; g_view.phase = Phase::Waiting; g_rested = g_restAt > 0.0 && now >= g_restAt; g_restAt = 0.0; g_view.nextIn = -1.0f; g_view.racers = 0; g_view.open = 0; g_told = 0.0; } // everybody is back
         else if (g_view.phase == Phase::Racing)
         {
             remember(); scored(me.order);
@@ -344,10 +346,10 @@ namespace
         {
             const SeatP &o = p.seats[i]; Seat &s = v.seats[i];
             s = {}; s.used = o.used != 0; if (!s.used) { g_seats[i] = {}; continue; }
-            s.nick = nickOf(o.nick); s.face = o.face % 25; s.car = o.car < 25u ? int(o.car) : -1; s.paint = o.paint; s.photo = o.photo; s.marks = o.marks; s.ping = o.ping == 0xFFFFu ? -1 : int(o.ping);
+            s.nick = nickOf(o.nick); s.face = o.face % 25; s.car = o.car < 25u ? int(o.car) : -1; s.paint = o.paint; s.photo = o.photo; s.title = o.title; s.marks = o.marks; s.ping = o.ping == 0xFFFFu ? -1 : int(o.ping);
             g_seats[i] = i == v.keeper ? g_keeper : Address{o.ip ? o.ip : g_keeper.ip, o.port};
         }
-        v.round = std::min<int>(p.round, kRounds + 1); for (int i = 0; i < kRounds; ++i) v.tracks[i] = p.tracks[i] < 6u ? int(p.tracks[i]) : -1;
+        v.round = std::min<int>(p.round, kRounds + 1); for (int i = 0; i < kRounds; ++i) v.tracks[i] = p.tracks[i] < unsigned(kTrackKinds) ? int(p.tracks[i]) : -1;
         v.table.clear(); for (int k = 0; k < std::min<int>(p.rows, kRows); ++k) { const RowP &o = p.table[k]; Row r; r.nick = nickOf(o.nick); r.face = o.face % 25; r.car = o.car < 25u ? int(o.car) : -1; r.person = o.person != 0; for (int i = 0; i < kRounds; ++i) r.got[i] = o.got[i] <= 14u ? int(o.got[i]) : -1; v.table.push_back(r); }
         remember();
         if (p.said >= g_said && !g_words.empty()) g_words.clear();
@@ -359,9 +361,9 @@ namespace
         if (g_words.empty() && !g_waiting.empty()) { g_words = g_waiting.front(); g_waiting.pop_front(); ++g_said; g_told = 0.0; }
         const uint8_t marks = uint8_t((me.ready ? kReady : 0) | (me.busy ? kBusy : 0) | (me.stuck ? kStuck : 0) | (me.over ? kOver : 0));
         const uint32_t picture = uint32_t(me.face) | uint32_t(me.car & 255) << 8 | uint32_t(marks) << 16;
-        static uint32_t painted = 0, shown = 0; if (now - g_told < 0.2 && picture == g_told2 && painted == me.paint && shown == me.photo) return;
-        g_told = now; g_told2 = picture; painted = me.paint; shown = me.photo;
-        MineP p; p.h.kind = Mine; put(p.code, g_wanted); p.room = g_room; p.pass = g_pass; p.key = g_key; put(p.nick, me.nick); p.face = uint8_t(me.face); p.car = me.car < 0 ? 255u : uint8_t(me.car); p.paint = me.paint; p.photo = me.photo; p.marks = marks; p.ping = g_ping < 0 ? 0xFFFFu : uint16_t(g_ping);
+        static uint32_t painted = 0, shown = 0, named = 0; if (now - g_told < 0.2 && picture == g_told2 && painted == me.paint && shown == me.photo && named == me.title) return;
+        g_told = now; g_told2 = picture; painted = me.paint; shown = me.photo; named = me.title;
+        MineP p; p.h.kind = Mine; put(p.code, g_wanted); p.room = g_room; p.pass = g_pass; p.key = g_key; put(p.nick, me.nick); p.face = uint8_t(me.face); p.car = me.car < 0 ? 255u : uint8_t(me.car); p.paint = me.paint; p.photo = me.photo; p.title = me.title; p.marks = marks; p.ping = g_ping < 0 ? 0xFFFFu : uint16_t(g_ping);
         p.sent = now; p.said = g_said; put(p.words, g_words); p.heardTalk = g_view.talk.empty() ? 0u : g_view.talk.back().id;
         p.ended = me.order.race; p.orders = uint8_t(std::clamp(me.order.count, 0, 8)); for (int k = 0; k < p.orders; ++k) p.order[k] = {uint8_t(me.order.at[k].who), uint8_t(me.order.at[k].car), uint8_t(me.order.at[k].there)};
         sronline::send(g_keeper, &p, sizeof p);
@@ -562,7 +564,7 @@ void tick(const Me &me)
     else if (g_asking)
     {
         if (now - g_asked > 0.4) { g_asked = now; ask(g_any ? std::string() : g_wanted, g_any ? Quick : Code, g_mode); }
-        if (now - g_since > (g_any ? 2.0 : srpeople::world() || srfar::net() == srfar::Net::Off ? 4.0 : 45.0)) { if (g_any) { Rules r; r.open = 1; r.mode = uint8_t(g_mode); r.track = uint8_t(draw(-1)); r.route = uint8_t(luck()() % 6u); create(r, {}, {}, me); g_view.quick = true; } else out(Trouble::NotFound); } // nobody waits: I open one and wait for the others
+        if (now - g_since > (g_any ? 2.0 : srpeople::world() || srfar::net() == srfar::Net::Off ? 4.0 : 45.0)) { if (g_any) { Rules r; r.open = 1; r.mode = uint8_t(g_mode); r.track = uint8_t(draw(-1)); r.route = uint8_t(luck()() % 6u); fits(r); create(r, {}, {}, me); g_view.quick = true; } else out(Trouble::NotFound); } // nobody waits: I open one and wait for the others
     }
 }
 std::array<Address, 8> seatsNow()
